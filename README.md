@@ -1,21 +1,18 @@
-# remembering
-
-# Remembering-Museo Dots
+# Remembering
 
 **Walk inside a remembered place.**
 
-Remembering turns a real, 3D-scanned place into a walkable cloud of dots, scored by generative music that changes as you move. Places are usually preserved as accurate, silent models. Here, one real space is rendered as soft, glowing dots, and every room has its own soundtrack. You don't press play: you walk, and the place sings back.
+Remembering turns a real, 3D-scanned place into a walkable cloud of dots, scored by music that changes as you move. Places are usually preserved as accurate, silent models. Here, a real space is rendered as soft, glowing dots, and its soundtrack is generated from the place itself. You don't press play: you walk, and the place sings back.
 
-It runs in the browser, with no app and no backend.
-
-This first prototype uses the first floor of the Hallwyl Museum in Stockholm (10 rooms).
+It runs in the browser, with no app and no backend. It adapts to any 3D model you load: no settings to change for each place.
 
 ## Features
 
-- First-person walk through the scanned space (mouse and keyboard), with room boundaries.
-- Dot-cloud rendering: about 3 million coloured points sampled from the 3D model, drawn as round, soft dots.
-- A musical mood for each room, generated in the browser and crossfaded as you move between rooms.
-- Room name and description on screen, a minimap, and an adjustable dot size.
+- First-person walk through the scanned space (mouse and keyboard).
+- Dot-cloud rendering: points are sampled from the surfaces of the 3D model and drawn as round, soft dots.
+- Automatic analysis of the model: the floor, the walls and furniture, the starting point and the minimap are all detected on their own.
+- Collisions: you walk around walls and furniture, and you can't leave the room.
+- Generative music that follows the place: it changes with the colours around you, as described below.
 
 ## Requirements
 
@@ -26,8 +23,8 @@ This first prototype uses the first floor of the Hallwyl Museum in Stockholm (10
 ## Getting started
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/museo-dots.git
-cd museo-dots
+git clone https://github.com/vittoriatom/remembering.git
+cd remembering
 npm install
 npm run dev
 ```
@@ -36,7 +33,13 @@ Open the address shown in the terminal (usually `http://localhost:5173`) and cli
 
 ### The 3D model
 
-The model file must be at `public/piano1.glb`. If it is not in the repository because of its size, get it from the team's shared drive, or download "The Hallwyl Museum 1st Floor Combined" from Sketchfab and rename it to `piano1.glb`.
+The program loads `public/render.glb`. To use another place, replace that file with any `.glb` model (a textured mesh from a 3D scan works best).
+
+You can also keep several models in `public/` and pick one from the address bar:
+
+```
+http://localhost:5173/?model=other_model.glb
+```
 
 ## Controls
 
@@ -49,39 +52,55 @@ The model file must be at `public/piano1.glb`. If it is not in the repository be
 | M | Show or hide the minimap |
 | F | Fog on or off |
 | V | Audio on or off |
-| P | Print your position (useful for editing rooms) |
-| Esc | Release the mouse |
+| C | Walls on or off (use it if you get stuck) |
+| P | Print your position and the mood of the place |
+| Esc | Release the mouse and show the start screen |
 
 ## How it works
 
-1. **Model to points.** The `.glb` model is loaded, and points are sampled on its surfaces with Three.js `MeshSurfaceSampler`. Each point takes its colour from the texture at that spot.
-2. **Dot rendering.** A custom shader draws each point as a round dot. Size depends on distance, points facing the viewer are brighter, and fog fades the far field.
-3. **Navigation.** `PointerLockControls` provide mouse look and WASD, with fixed eye height and limits so you stay inside the floor.
-4. **Rooms.** Each room is a rectangle in the `ROOMS` list, used for its name, description, minimap and music.
-5. **Music.** Tone.js plays layers (pad, lead, bass, percussion) from a profile per room in the `MUSIC` object. All rooms share the same root note (D), so transitions sound smooth. Each room's volume follows how close you are to it.
+1. **Model to points.** The `.glb` model is loaded and points are sampled on its surfaces with Three.js `MeshSurfaceSampler`. Each point takes its colour from the texture (or the vertex colours) at that spot. The number of points follows the surface area of the model.
+2. **Automatic analysis** (`src/analyze.js`). From the cloud of points the program finds the floor and ceiling height, rescales models in unusual units, builds a top-down grid of walls, furniture and free floor, keeps only the connected walkable areas, and chooses a starting point away from the walls, facing the longest view.
+3. **Dot rendering.** A custom shader draws each point as a round dot. Size depends on distance, points facing the viewer are brighter, and fog fades the far field.
+4. **Navigation.** `PointerLockControls` provide mouse look and WASD. Movement is checked against the walkable grid, so you slide along walls instead of crossing them. The minimap is drawn from the same grid.
+5. **Music that follows the place.** Around the viewer, the program reads the average colour of the surfaces and turns it into music (Tone.js):
+
+| What the place looks like | What you hear |
+| --- | --- |
+| Brighter | Faster tempo, bell-like notes |
+| Darker | Slower tempo, warm tones, deep drums |
+| Warm colours | Major-sounding scales |
+| Cool colours | Minor-sounding scales |
+| Vivid colours | Small bright chimes |
+| Wide open space | More reverb |
+
+All music stays on the same root note (D), and changes are gradual (about three seconds), so moving between areas sounds smooth.
 
 ## Project structure
 
 ```
-museo-dots/
-├─ index.html        page, start screen, room label, minimap
+remembering/
+├─ index.html        page, start screen, minimap
 ├─ package.json      dependencies (three, tone, vite)
 ├─ public/
-│  └─ piano1.glb     3D model of the museum floor
+│  └─ render.glb     3D model to explore
 └─ src/
-   └─ main.js        points, shader, controls, rooms, music
+   ├─ main.js        points, shader, controls, minimap, music
+   └─ analyze.js     automatic analysis of the model
 ```
 
 ## Customising
 
 The settings are at the top of `src/main.js`:
 
-| What | Where |
+| Setting | What it does |
 | --- | --- |
-| Use a different model | `MODEL_FILE`, `FLOOR_Y`, `START_AT`, `BOUNDS` |
-| Fewer or more points (try 1,500,000 on slower computers) | `TOTAL_POINTS` |
-| Room names, descriptions and areas | `ROOMS` |
-| Music of each room (tempo, notes, volume, reverb, instruments) | `MUSIC` |
+| `MODEL_FILE` | Default model (`render.glb`) |
+| `MAX_POINTS` | Maximum number of points; lower it (for example to 1,500,000) on slower computers |
+| `POINTS_PER_M2` | Point density; higher means denser dots |
+| `EYE_HEIGHT` | Eye height above the floor, in metres |
+| `MODEL_CREDIT` | Credit text shown at the bottom left of the page |
+
+The size of the player's body for collisions is in `canStand` in `src/analyze.js`.
 
 ## Built with
 
@@ -91,6 +110,6 @@ The settings are at the top of `src/main.js`:
 
 ## Credits
 
-3D model: "The Hallwyl Museum 1st Floor Combined" by Thomas Flynn, from scans of the Hallwyl Museum (Hallwylska museet), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+3D model: *[add the author or source, and the licence]*.
 
-The model is used in this project to render the dot cloud. The licence of your own code is up to the team; add a `LICENSE` file if you want to publish it openly.
+If you use a model from a third party (for example from Sketchfab), credit the author as the licence requires, and set `MODEL_CREDIT` in `src/main.js` so the credit appears on the page.
