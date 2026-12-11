@@ -3,128 +3,29 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
 import * as Tone from 'tone';
+import { analyzeCloud, canStand, moodAt } from './analyze.js';
 
 // =====================================================================
-//  IMPOSTAZIONI DEL MODELLO (si cambiano per ogni scansione)
+//  IMPOSTAZIONI
+//  Basta mettere un file .glb in public/ e chiamarlo render.glb
+//  (oppure aprire la pagina con  ?model=nomefile.glb ).
+//  Tutto il resto (pavimento, scala, partenza, mappa, musica) è automatico.
 // =====================================================================
-const MODEL_FILE = '/piano1.glb';
-const TARGET_HEIGHT = null;               // null = scala originale (la Picture Gallery usava 7.1)
-const FLOOR_Y = 4.5;                      // altezza del pavimento di questo piano
-const START_AT = [1.25, 11.5];            // x, z di partenza (Morning Room)
-const BOUNDS = { minX: -12, maxX: 13.5, minZ: -8, maxZ: 24 };   // per non uscire dal piano
-const SKIP_NAMES = /floor.?plan|mirror/i; // oggetti da non trasformare in punti (planimetria, specchio)
-const TOTAL_POINTS = 3000000;             // più punti = ambiente più leggibile, ma più pesante (prova 1500000 se è lento)
-const START_POS = [0, 1.6, 6];            // solo per la stanza di prova
-
-// Le sale: rettangoli x/z sul pavimento (servono per il nome della sala e per la mappa)
-const ROOMS = [
-  { name: 'Great Drawing Room', x: [-5.1, 7.5],   z: [15.4, 23.2], note: 'La sala più sontuosa della casa: feste, musica e balli, in stile barocco.' },
-  { name: 'Armoury',            x: [5.5, 13.0],   z: [7.7, 14.7],  note: 'La parte principale della collezione di armi e armature antiche di Wilhelmina.' },
-  { name: 'Dining Room',        x: [-11.7, -4.9], z: [-3.5, 7.6],  note: 'I pasti di ogni giorno e le cene di festa, con un tavolo che arrivava a 30 ospiti.' },
-  { name: 'Morning Room',       x: [-2.6, 5.1],   z: [8.2, 14.8],  note: 'Qui Wilhelmina riceveva le visite e sbrigava la corrispondenza.' },
-  { name: 'Upper Vestibule',    x: [-11.5, -3.0], z: [7.3, 15.9],  note: "L'ingresso principale, con i ritratti degli antenati lungo le scale." },
-  { name: 'Smoking Room',       x: [7.7, 13.1],   z: [15.5, 23.1], note: 'Dopo cena i signori fumavano e chiacchieravano; di solito era il salotto di famiglia.' },
-  { name: 'Small Drawing Room', x: [-11.4, -5.3], z: [15.9, 22.9], note: 'Dopo cena le signore si ritiravano qui, tra bevande e conversazione.' },
-  { name: 'Billiard Room',      x: [7.3, 13.1],   z: [-1.2, 6.8],  note: 'Per socializzare tra signori: chi non giocava guardava dalla panca a muro.' },
-  { name: 'Porcelain Room',     x: [6.6, 13.3],   z: [-6.6, -1.8], note: 'Costruita per la collezione di porcellane europee: più di 500 pezzi.' },
-  { name: 'Serving Room',       x: [-11.7, -4.2], z: [-7.5, -3.8], note: "Qui i domestici lucidavano l'argenteria e rifinivano i piatti prima di servirli." },
-];
-ROOMS.forEach(r => (r.w = 0));
+const MODEL_FILE = '/' + (new URLSearchParams(location.search).get('model') || 'render.glb');
+const MAX_POINTS = 3000000;       // massimo di punti (abbassalo, es. 1500000, se il computer è lento)
+const POINTS_PER_M2 = 2500;       // densità desiderata: i modelli piccoli usano meno punti
+const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
+const MODEL_CREDIT = '';          // es. 'Modello 3D: Nome Autore · CC BY 4.0' (appare in basso a sinistra)
+const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in punti
 
 // =====================================================================
-//  MUSICA DI OGNI SALA
-//  Tutte le sale condividono la stessa nota di base (RE) cambiando modo e carattere,
-//  così le sfumature tra una sala e l'altra non stonano.
-//  Si può cambiare tutto da qui: bpm (velocità), density (quante note), vol (volume in dB),
-//  reverb (quanta eco, da 0 a 1), notes (le note disponibili, dalla più grave alla più acuta).
-//  lead.type: bell | pluck | harpsichord | warm | brass | strings
-//  perc.kind: timpani | clang | tick | click | tinkle
+//  STATO
 // =====================================================================
-const MUSIC = {
-  'Small Drawing Room': {   // intima, conversazione a bassa voce
-    bpm: 66, reverb: 0.5,
-    pad:  { notes: ['G3', 'B3', 'D4', 'F#4'], vol: -17, attack: 3, release: 4, every: 8 },
-    lead: { type: 'bell', notes: ['F#4', 'A4', 'B4', 'D5', 'E5', 'F#5'], density: 0.28, dur: 3, vol: -16 },
-  },
-  'Great Drawing Room': {   // barocco, festa e danza
-    bpm: 104, reverb: 0.6,
-    pad:  { notes: ['D3', 'A3', 'D4', 'F#4'], vol: -18, attack: 1.5, every: 4 },
-    lead: { type: 'harpsichord', notes: ['D4', 'E4', 'F#4', 'G4', 'A4', 'B4', 'C#5', 'D5', 'E5'], density: 0.75, dur: 0.6, vol: -15 },
-    bass: { notes: ['D2', 'A2', 'D2', 'F#2'], vol: -14, prob: 0.9 },
-  },
-  'Smoking Room': {         // caldo, lento, fumo e chiacchiere
-    bpm: 58, reverb: 0.45,
-    pad:  { notes: ['D3', 'F3', 'A3', 'C4'], vol: -16, attack: 3.5, release: 4, every: 8, wave: 'triangle' },
-    lead: { type: 'warm', notes: ['D3', 'F3', 'G3', 'A3', 'C4', 'D4'], density: 0.2, dur: 2.5, vol: -14 },
-    bass: { notes: ['D2', 'A2'], vol: -16, prob: 0.2 },
-  },
-  'Armoury': {              // solenne, metallico, tamburi
-    bpm: 72, reverb: 0.7,
-    pad:  { notes: ['D2', 'A2', 'D3', 'F3'], vol: -15, attack: 2.5, release: 4, every: 8 },
-    lead: { type: 'brass', notes: ['D3', 'Eb3', 'F3', 'A3', 'Bb3'], density: 0.12, dur: 2.5, vol: -13 },
-    perc: [
-      { kind: 'timpani', note: 'D2', every: 2, prob: 0.45, vol: -10 },
-      { kind: 'clang', note: 'A3', every: 4, prob: 0.2, vol: -24 },
-    ],
-  },
-  'Morning Room': {         // mattina ordinata, penna e orologio
-    bpm: 88, reverb: 0.35,
-    pad:  { notes: ['D3', 'F#3', 'A3', 'E4'], vol: -19, attack: 2, release: 3, every: 8 },
-    lead: { type: 'pluck', notes: ['D5', 'E5', 'F#5', 'A5', 'B5'], density: 0.4, dur: 0.5, vol: -12 },
-    perc: [{ kind: 'tick', every: 1, prob: 1, vol: -22 }],
-  },
-  'Upper Vestibule': {      // cerimoniale, marmo, grande eco
-    bpm: 54, reverb: 1.0,
-    pad:  { notes: ['D3', 'A3', 'D4', 'F#4', 'A4'], vol: -16, attack: 4, release: 5, every: 8 },
-    lead: { type: 'strings', notes: ['A4', 'D5', 'E5', 'F#5', 'A5'], density: 0.1, dur: 4, vol: -16 },
-    perc: [{ kind: 'timpani', note: 'D2', every: 8, prob: 0.3, vol: -16 }],
-  },
-  'Dining Room': {          // conviviale, liuto e tavola apparecchiata
-    bpm: 104, reverb: 0.4,
-    pad:  { notes: ['D3', 'A3', 'C4', 'F#4'], vol: -19, attack: 1.5, release: 3, every: 4 },
-    lead: { type: 'pluck', notes: ['D4', 'E4', 'F#4', 'A4', 'B4', 'C5', 'D5'], density: 0.6, dur: 0.5, vol: -12 },
-    bass: { notes: ['D2', 'D2', 'A2', 'C3'], vol: -15, prob: 0.85 },
-  },
-  'Serving Room': {         // argenteria, andirivieni veloce
-    bpm: 126, reverb: 0.15,
-    lead: { type: 'pluck', notes: ['A4', 'D5', 'E5', 'F#5', 'A5', 'B5'], density: 0.45, dur: 0.2, vol: -14 },
-    perc: [
-      { kind: 'tinkle', notes: ['D6', 'A6', 'F#6', 'E6'], every: 0.5, prob: 0.3, vol: -24 },
-      { kind: 'click', every: 1, prob: 0.35, vol: -22 },
-    ],
-  },
-  'Porcelain Room': {       // fragile, vetro, campanelle acute
-    bpm: 60, reverb: 0.9,
-    pad:  { notes: ['D4', 'F#4', 'A4', 'C#5'], vol: -22, attack: 4, release: 5, every: 8 },
-    lead: { type: 'bell', notes: ['A5', 'B5', 'D6', 'E6', 'F#6'], density: 0.22, dur: 3, vol: -18 },
-  },
-  'Billiard Room': {        // rilassato, swing, colpi di stecca
-    bpm: 92, reverb: 0.3, swing: 0.25,
-    pad:  { notes: ['D3', 'F3', 'A3', 'C4', 'E4'], vol: -21, attack: 2, release: 3, every: 8, wave: 'triangle' },
-    lead: { type: 'pluck', notes: ['A3', 'C4', 'D4', 'F4', 'G4', 'A4'], density: 0.28, dur: 0.5, vol: -12 },
-    bass: { notes: ['D2', 'F2', 'G2', 'A2', 'C3', 'A2', 'G2', 'F2'], vol: -14, prob: 0.9 },
-    perc: [{ kind: 'click', every: 1, prob: 0.28, vol: -18 }],
-  },
-};
-
-let eyeY = 1.6;
+let world = null;                 // risultato dell'analisi (si riempie dopo il caricamento)
 let modelLoaded = false;
-
-// =====================================================================
-//  PUNTI DI INTERESSE PER LA MUSICA (per ora solo quelli della stanza di prova)
-// =====================================================================
-const ANCHORS = [
-  { id: 'q1', title: 'Quadro 1 · Calma blu', pos: [-4, 1.6, -8], axis: 'z', color: 0x3a6ea5,
-    radius: 6, bpm: 54, wave: 'triangle', density: 0.25,
-    chord: ['D3', 'F3', 'A3', 'C4'], melody: ['D4', 'F4', 'A4', 'C5', 'E4'] },
-  { id: 'q2', title: 'Quadro 2 · Tensione rossa', pos: [4, 1.6, -8], axis: 'z', color: 0xd14b3a,
-    radius: 6, bpm: 110, wave: 'sawtooth', density: 0.7,
-    chord: ['E3', 'G3', 'Bb3'], melody: ['E4', 'G4', 'Bb4', 'C#5', 'D5'] },
-  { id: 'q3', title: 'Quadro 3 · Luce gialla', pos: [-7, 1.6, 0], axis: 'x', color: 0xe3b93c,
-    radius: 6, bpm: 84, wave: 'triangle', density: 0.45,
-    chord: ['C3', 'E3', 'G3', 'B3'], melody: ['C4', 'E4', 'G4', 'A4', 'D5'] },
-];
-ANCHORS.forEach(a => (a.w = 0));
+let collisions = true;
+let eyeY = EYE_HEIGHT;
+let audioReady = false;
 
 // =====================================================================
 //  SCENA
@@ -132,8 +33,8 @@ ANCHORS.forEach(a => (a.w = 0));
 const BG = 0x0b0b0f;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(BG);
-const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
-camera.position.set(...START_POS);
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 300);
+camera.rotation.order = 'YXZ';
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -143,10 +44,6 @@ const PR = renderer.getPixelRatio();
 
 // =====================================================================
 //  EFFETTO A PALLINI
-//   - pallini piccoli ma mai più piccoli di uMinSize (così le pareti lontane restano visibili)
-//   - luce "torcia": le superfici di fronte a te sono più chiare di quelle di taglio
-//   - più contrasto e toni scuri schiariti
-//   - nebbia: ciò che è lontano sfuma nello sfondo, e si capisce meglio la profondità
 // =====================================================================
 let dotSize = 14;
 const dotMaterial = new THREE.ShaderMaterial({
@@ -155,8 +52,8 @@ const dotMaterial = new THREE.ShaderMaterial({
     uMinSize:  { value: 1.6 * PR },
     uMaxSize:  { value: 14 * PR },
     uBg:       { value: new THREE.Color(BG) },
-    uFogNear:  { value: 5 },
-    uFogFar:   { value: 26 },
+    uFogNear:  { value: 4 },
+    uFogFar:   { value: 20 },
     uFogAmt:   { value: 0.85 },
     uContrast: { value: 1.25 },
   },
@@ -200,15 +97,6 @@ const dotMaterial = new THREE.ShaderMaterial({
 });
 
 function addCloud(geometry) {
-  const n = geometry.getAttribute('position').count;
-  if (!geometry.getAttribute('color')) {
-    geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(0.8), 3));
-  }
-  if (!geometry.getAttribute('normal')) {
-    const nm = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) nm[i * 3 + 1] = 1;
-    geometry.setAttribute('normal', new THREE.BufferAttribute(nm, 3));
-  }
   const points = new THREE.Points(geometry, dotMaterial);
   points.frustumCulled = false;
   scene.add(points);
@@ -216,42 +104,9 @@ function addCloud(geometry) {
 }
 
 // =====================================================================
-//  STANZA DI PROVA (se non trova il modello)
+//  CARICAMENTO DEL MODELLO E TRASFORMAZIONE IN PUNTI
 // =====================================================================
-function makeDemoRoom() {
-  const pos = [], col = [];
-  const push = (x, y, z, c) => { pos.push(x, y, z); col.push(c.r, c.g, c.b); };
-  const rnd = (a, b) => a + Math.random() * (b - a);
-  const W = 14, H = 4, D = 16;
-  const c = new THREE.Color();
-  for (let i = 0; i < 90000; i++) {
-    let x = rnd(-W / 2, W / 2), y = rnd(0, H), z = rnd(-D / 2, D / 2);
-    const s = Math.floor(Math.random() * 6);
-    if (s === 0) y = 0; else if (s === 1) y = H;
-    else if (s === 2) z = -D / 2; else if (s === 3) z = D / 2;
-    else if (s === 4) x = -W / 2; else x = W / 2;
-    const l = 0.3 + Math.random() * 0.25;
-    c.setRGB(l, l * 0.95, l * 0.9);
-    push(x, y, z, c);
-  }
-  ANCHORS.forEach(a => {
-    const base = new THREE.Color(a.color);
-    for (let i = 0; i < 9000; i++) {
-      const u = rnd(-1.2, 1.2), v = rnd(-0.8, 0.8);
-      const cc = base.clone().multiplyScalar(0.6 + Math.random() * 0.6);
-      if (a.axis === 'z') push(a.pos[0] + u, a.pos[1] + v, a.pos[2] + 0.02, cc);
-      else push(a.pos[0] + 0.02, a.pos[1] + v, a.pos[2] + u, cc);
-    }
-  });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  addCloud(g);
-}
-
-// =====================================================================
-//  CARICA IL MODELLO .glb E LO TRASFORMA IN PUNTI
-// =====================================================================
+const debug = document.getElementById('debug');
 const nextFrame = () => new Promise(r => setTimeout(r, 0));
 
 function readTexture(tex) {
@@ -285,11 +140,14 @@ async function meshToPoints(root, onProgress) {
     if (!o.isMesh || !o.geometry.attributes.position) return;
     const matName = Array.isArray(o.material) ? '' : (o.material.name || '');
     if (SKIP_NAMES.test(o.name) || SKIP_NAMES.test(matName)) return;
+    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // molte scansioni non hanno le normali
     meshes.push(o);
   });
+  if (!meshes.length) throw new Error('nessuna mesh nel file');
   const areas = meshes.map(meshArea);
   const totalArea = areas.reduce((s, x) => s + x, 0);
-  const counts = areas.map(a => Math.round(TOTAL_POINTS * a / totalArea));
+  const TOTAL = Math.round(Math.min(MAX_POINTS, Math.max(600000, totalArea * POINTS_PER_M2)));
+  const counts = areas.map(a => Math.round(TOTAL * a / totalArea));
   const total = counts.reduce((s, x) => s + x, 0);
 
   const pos = new Float32Array(total * 3);
@@ -306,6 +164,7 @@ async function meshToPoints(root, onProgress) {
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const tex = readTexture(mat.map);
     const baseColor = mat.color || new THREE.Color(0.7, 0.7, 0.7);
+    const hasVertexColor = !!mesh.geometry.attributes.color;
     const sampler = new MeshSurfaceSampler(mesh).build();
     for (let j = 0; j < count; j++) {
       sampler.sample(p, nrm, c, uv);
@@ -321,125 +180,132 @@ async function meshToPoints(root, onProgress) {
         col[k * 3] = tex.data[o] / 255;
         col[k * 3 + 1] = tex.data[o + 1] / 255;
         col[k * 3 + 2] = tex.data[o + 2] / 255;
+      } else if (hasVertexColor) {            // scansioni con colori sui vertici invece delle texture
+        col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
       } else {
         col[k * 3] = baseColor.r; col[k * 3 + 1] = baseColor.g; col[k * 3 + 2] = baseColor.b;
       }
       k++;
-      if (++sinceYield >= 150000) {      // ogni tanto lascia respirare il browser e aggiorna la percentuale
+      if (++sinceYield >= 150000) {
         sinceYield = 0;
         onProgress(k / total);
         await nextFrame();
       }
     }
   }
+  return { pos: pos.slice(0, k * 3), col: col.slice(0, k * 3), nor: nor.slice(0, k * 3), count: k };
+}
 
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos.slice(0, k * 3), 3));
-  g.setAttribute('color', new THREE.BufferAttribute(col.slice(0, k * 3), 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(nor.slice(0, k * 3), 3));
-  return g;
+// Stanza di prova, se non c'è nessun modello
+function makeDemoCloud() {
+  const N = 200000, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), nor = new Float32Array(N * 3);
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const W = 10, H = 3.2, D = 12;
+  for (let i = 0; i < N; i++) {
+    let x = rnd(-W / 2, W / 2), y = rnd(0, H), z = rnd(-D / 2, D / 2), nx = 0, ny = 0, nz = 0;
+    const s = Math.floor(Math.random() * 6);
+    if (s === 0) { y = 0; ny = 1; } else if (s === 1) { y = H; ny = -1; }
+    else if (s === 2) { z = -D / 2; nz = 1; } else if (s === 3) { z = D / 2; nz = -1; }
+    else if (s === 4) { x = -W / 2; nx = 1; } else { x = W / 2; nx = -1; }
+    const l = 0.3 + Math.random() * 0.25;
+    pos.set([x, y, z], i * 3); nor.set([nx, ny, nz], i * 3); col.set([l, l * 0.95, l * 0.9], i * 3);
+  }
+  return { pos, col, nor, count: N };
+}
+
+function loadGLB(url, onProgress) {
+  return new Promise((resolve, reject) => new GLTFLoader().load(url, resolve, onProgress, reject));
 }
 
 async function loadScene() {
-  const info = document.getElementById('debug');
+  let cloud;
   try {
     const head = await fetch(MODEL_FILE, { method: 'HEAD' });
     const type = head.headers.get('content-type') || '';
     if (!head.ok || type.includes('html')) throw new Error('modello non trovato');
-  } catch {
-    makeDemoRoom();
-    return;
-  }
-  info.textContent = 'Scarico il modello...';
-  new GLTFLoader().load(MODEL_FILE, async gltf => {
-    try {
-      const root = gltf.scene;
-      root.updateMatrixWorld(true);
-      if (TARGET_HEIGHT) {
-        const b0 = new THREE.Box3().setFromObject(root);
-        root.scale.multiplyScalar(TARGET_HEIGHT / (b0.max.y - b0.min.y));
-        root.updateMatrixWorld(true);
-      }
-      const geometry = await meshToPoints(root, f => {
-        info.textContent = 'Preparo i punti... ' + Math.round(f * 100) + '%';
-      });
-      addCloud(geometry);
-      eyeY = FLOOR_Y + 1.6;
-      camera.position.set(START_AT[0], eyeY, START_AT[1]);
-      modelLoaded = true;
-      minimap.style.display = 'block';
-      info.textContent = '';
-    } catch (err) {
-      console.error(err);
-      info.textContent = 'Errore nella preparazione dei punti (guarda la console)';
-    }
-  }, xhr => {
-    if (xhr.total) info.textContent = 'Scarico il modello... ' + Math.round(xhr.loaded / xhr.total * 100) + '%';
-  }, err => {
+    debug.textContent = 'Scarico il modello...';
+    const gltf = await loadGLB(MODEL_FILE, xhr => {
+      if (xhr.total) debug.textContent = 'Scarico il modello... ' + Math.round(xhr.loaded / xhr.total * 100) + '%';
+    });
+    gltf.scene.updateMatrixWorld(true);
+    cloud = await meshToPoints(gltf.scene, f => (debug.textContent = 'Preparo i punti... ' + Math.round(f * 100) + '%'));
+  } catch (err) {
     console.error(err);
-    info.textContent = 'Errore nel caricamento del file';
-  });
+    debug.textContent = 'Modello non caricato (' + (err.message || err) + '): stanza di prova';
+    cloud = makeDemoCloud();
+  }
+
+  debug.textContent = 'Analizzo lo spazio...';
+  await nextFrame();
+  world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(cloud.pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(cloud.col, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(cloud.nor, 3));
+  addCloud(g);
+
+  // adatta nebbia, partenza e mappa a questo modello
+  const dg = world.diag;
+  dotMaterial.uniforms.uFogNear.value = Math.max(3, dg * 0.15);
+  dotMaterial.uniforms.uFogFar.value = Math.max(14, dg * 0.8);
+  eyeY = world.eye;
+  camera.position.set(world.start.x, eyeY, world.start.z);
+  camera.rotation.set(0, world.start.yaw, 0);
+  buildMinimap();
+  modelLoaded = true;
+  minimap.style.display = 'block';
+  debug.textContent = '';
+  if (MODEL_CREDIT) document.getElementById('credit').textContent = MODEL_CREDIT;
+  console.log('Analisi:', { scala: world.scale, pavimento: world.floorY.toFixed(2), soffitto: world.ceilY.toFixed(2),
+    partenza: world.start, punti: cloud.count });
 }
 
 // =====================================================================
-//  PUNTI DI DEBUG (tasto G)
+//  MAPPA (disegnata dai colori del modello, vista dall'alto)
 // =====================================================================
-const debugGroup = new THREE.Group();
-debugGroup.visible = false;
-ANCHORS.forEach(a => {
-  const m = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 12, 12),
-    new THREE.MeshBasicMaterial({ color: a.color, wireframe: true })
-  );
-  m.position.set(...a.pos);
-  debugGroup.add(m);
-});
-scene.add(debugGroup);
-
-// =====================================================================
-//  NOME DELLA SALA E MAPPA
-// =====================================================================
-const roomNameEl = document.getElementById('roomname');
-const roomNoteEl = document.getElementById('roomnote');
 const minimap = document.getElementById('minimap');
 const mctx = minimap.getContext('2d');
-const MM_W = 150;
-const MM_H = Math.round(MM_W * (BOUNDS.maxZ - BOUNDS.minZ) / (BOUNDS.maxX - BOUNDS.minX));
 const DPR = Math.min(devicePixelRatio, 2);
-minimap.width = MM_W * DPR; minimap.height = MM_H * DPR;
-minimap.style.width = MM_W + 'px'; minimap.style.height = MM_H + 'px';
+let MM_W = 150, MM_H = 150, mapImg = null;
 
-const toMap = (x, z) => [
-  (x - BOUNDS.minX) / (BOUNDS.maxX - BOUNDS.minX) * MM_W,
-  (z - BOUNDS.minZ) / (BOUNDS.maxZ - BOUNDS.minZ) * MM_H,
-];
-const roomAt = (x, z) => ROOMS.find(r => x >= r.x[0] && x <= r.x[1] && z >= r.z[0] && z <= r.z[1]) || null;
+function buildMinimap() {
+  const { grid, bounds } = world;
+  const ex = bounds.maxX - bounds.minX, ez = bounds.maxZ - bounds.minZ;
+  const MAXS = 190;
+  MM_W = ex >= ez ? MAXS : Math.round(MAXS * ex / ez);
+  MM_H = ex >= ez ? Math.round(MAXS * ez / ex) : MAXS;
+  minimap.width = MM_W * DPR; minimap.height = MM_H * DPR;
+  minimap.style.width = MM_W + 'px'; minimap.style.height = MM_H + 'px';
+  const cv = document.createElement('canvas');
+  cv.width = grid.nx; cv.height = grid.nz;
+  const cx = cv.getContext('2d');
+  const img = cx.createImageData(grid.nx, grid.nz);
+  for (let k = 0; k < grid.nx * grid.nz; k++) {
+    let r = 0, g = 0, b = 0, a = 0;
+    if (grid.obst[k]) {
+      r = 255; g = 245; b = 230; a = 150;
+    } else if (grid.walk[k]) {
+      r = 255; g = 255; b = 255; a = 28;
+    }
+    img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = a;
+  }
+  cx.putImageData(img, 0, 0);
+  mapImg = cv;
+}
 
-let currentRoom = null;
+const toMap = (x, z) => {
+  const { grid } = world;
+  return [(x - grid.x0) / (grid.nx * grid.cell) * MM_W, (z - grid.z0) / (grid.nz * grid.cell) * MM_H];
+};
 const dirV = new THREE.Vector3();
 
-function updateRoomAndMap() {
-  if (!modelLoaded) return;
-  const r = roomAt(camera.position.x, camera.position.z);
-  if (r && r !== currentRoom) {          // nei passaggi tra una sala e l'altra resta il nome precedente
-    currentRoom = r;
-    roomNameEl.textContent = r.name;
-    roomNoteEl.textContent = r.note;
-  }
-  if (minimap.style.display === 'none') return;
-
+function drawMinimap() {
+  if (!modelLoaded || minimap.style.display === 'none') return;
   mctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   mctx.clearRect(0, 0, MM_W, MM_H);
-  ROOMS.forEach(room => {
-    const [x0, y0] = toMap(room.x[0], room.z[0]);
-    const [x1, y1] = toMap(room.x[1], room.z[1]);
-    const on = room === currentRoom;
-    mctx.fillStyle = on ? 'rgba(255,236,210,0.28)' : 'rgba(255,255,255,0.06)';
-    mctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    mctx.strokeStyle = on ? 'rgba(255,236,210,0.8)' : 'rgba(255,255,255,0.25)';
-    mctx.lineWidth = 1;
-    mctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1);
-  });
+  mctx.imageSmoothingEnabled = false;
+  mctx.drawImage(mapImg, 0, 0, MM_W, MM_H);
   const [px, py] = toMap(camera.position.x, camera.position.z);
   camera.getWorldDirection(dirV);
   mctx.save();
@@ -458,11 +324,10 @@ function updateRoomAndMap() {
 // =====================================================================
 const controls = new PointerLockControls(camera, document.body);
 const intro = document.getElementById('intro');
-const label = document.getElementById('label');
-const debug = document.getElementById('debug');
 const keys = {};
 
 intro.addEventListener('click', async () => {
+  if (!modelLoaded) return;
   controls.lock();
   try { await startAudio(); } catch (err) { console.error('Errore audio:', err); }
 });
@@ -473,11 +338,14 @@ addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.code === 'KeyP') {
     const p = camera.position;
-    const txt = `[${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}]`;
-    console.log('Posizione camera:', txt);
-    debug.textContent = 'Posizione: ' + txt;
+    const m = mood;
+    debug.textContent = `Posizione [${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}] · luce ${m.bright.toFixed(2)} colore ${m.sat.toFixed(2)} caldo ${m.warm.toFixed(2)} spazio ${m.open.toFixed(2)}`;
+    console.log(debug.textContent);
   }
-  if (e.code === 'KeyG') debugGroup.visible = !debugGroup.visible;
+  if (e.code === 'KeyC') {
+    collisions = !collisions;
+    debug.textContent = collisions ? 'Muri attivi' : 'Muri disattivati (puoi attraversare tutto)';
+  }
   if (e.code === 'KeyV' && audioReady) {
     const dest = Tone.getDestination ? Tone.getDestination() : Tone.Destination;
     dest.mute = !dest.mute;
@@ -493,14 +361,50 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => (keys[e.code] = false));
 
+// Muove la camera ma non attraverso muri e mobili; se sei incastrato puoi sempre uscire
+function move(forward, right) {
+  const old = camera.position.clone();
+  if (forward) controls.moveForward(forward);
+  if (right) controls.moveRight(right);
+  const nx = camera.position.x, nz = camera.position.z;
+  if (!collisions || !world) return;
+  const wasFree = canStand(world.grid, old.x, old.z);
+  if (!wasFree) return;
+  if (canStand(world.grid, nx, nz)) return;
+  if (canStand(world.grid, nx, old.z)) { camera.position.z = old.z; return; }   // scivola lungo il muro
+  if (canStand(world.grid, old.x, nz)) { camera.position.x = old.x; return; }
+  camera.position.x = old.x; camera.position.z = old.z;
+}
+
 // =====================================================================
-//  AUDIO (Tone.js)
+//  MUSICA CHE SI ADATTA AL LUOGO
+//  Ogni punto del modello ha un'"atmosfera" ricavata dai suoi colori:
+//   luce  -> velocità, strumenti (campane se è chiaro, suono caldo se è scuro), scala musicale
+//   caldo -> scala maggiore (colori caldi) o minore (colori freddi)
+//   colore-> piccoli suoni brillanti
+//   spazio-> quanta eco (ambienti ampi = molta eco)
+//   luogo molto scuro -> tamburi profondi
+//  Tutto resta sulla nota RE, così i passaggi non stonano.
 // =====================================================================
-let audioReady = false;
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const MODES = {
+  aeolian:    [0, 2, 3, 5, 7, 8, 10],
+  dorian:     [0, 2, 3, 5, 7, 9, 10],
+  mixolydian: [0, 2, 4, 5, 7, 9, 10],
+  major:      [0, 2, 4, 7, 9],
+};
+function scaleNotes(mode, root, octaves) {
+  const steps = MODES[mode], out = [];
+  for (let o = 0; o < octaves; o++) for (const s of steps) out.push(Tone.Frequency(root).transpose(s + 12 * o).toNote());
+  return out;
+}
 
-// Strumento "melodico" di una sala
+let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5 };
+const smoothMood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5 };
+let moodTimer = 0;
+let engine = null;
+
 function makeLead(type, bus, vol) {
   let synth, filt = null;
   switch (type) {
@@ -515,24 +419,9 @@ function makeLead(type, bus, vol) {
     case 'pluck':
       synth = new Tone.PluckSynth({ attackNoise: 1.2, dampening: 3800, resonance: 0.95 });
       break;
-    case 'harpsichord':
-      synth = new Tone.Synth({ oscillator: { type: 'sawtooth' }, envelope: { attack: 0.002, decay: 0.3, sustain: 0, release: 0.3 } });
-      filt = new Tone.Filter(3200, 'lowpass');
-      break;
-    case 'warm':
+    default:   // 'warm'
       synth = new Tone.Synth({ oscillator: { type: 'triangle' }, envelope: { attack: 0.08, decay: 0.5, sustain: 0.3, release: 1.6 } });
       filt = new Tone.Filter(1600, 'lowpass');
-      break;
-    case 'brass':
-      synth = new Tone.Synth({ oscillator: { type: 'sawtooth' }, envelope: { attack: 0.2, decay: 0.4, sustain: 0.6, release: 1 } });
-      filt = new Tone.Filter(700, 'lowpass');
-      break;
-    case 'strings':
-      synth = new Tone.Synth({ oscillator: { type: 'fatsawtooth', count: 3, spread: 25 }, envelope: { attack: 0.6, decay: 0.5, sustain: 0.8, release: 2.5 } });
-      filt = new Tone.Filter(1300, 'lowpass');
-      break;
-    default:
-      synth = new Tone.Synth();
   }
   synth.volume.value = vol;
   if (filt) { synth.connect(filt); filt.connect(bus); } else { synth.connect(bus); }
@@ -544,91 +433,10 @@ function makeLead(type, bus, vol) {
   };
 }
 
-// Percussioni e piccoli rumori di una sala
-function makePerc(p, bus) {
-  const vol = p.vol ?? -18;
-  if (p.kind === 'timpani') {
-    const s = new Tone.MembraneSynth({ pitchDecay: 0.05, octaves: 2, envelope: { attack: 0.001, decay: 0.7, sustain: 0, release: 1 } });
-    s.volume.value = vol; s.connect(bus);
-    return { play: (time, vel) => s.triggerAttackRelease(p.note || 'D2', '8n', time, vel) };
-  }
-  if (p.kind === 'clang') {
-    const s = new Tone.FMSynth({ harmonicity: 5.4, modulationIndex: 20, envelope: { attack: 0.001, decay: 2, sustain: 0, release: 2 }, modulationEnvelope: { attack: 0.001, decay: 1, sustain: 0, release: 1 } });
-    s.volume.value = vol; s.connect(bus);
-    return { play: (time, vel) => s.triggerAttackRelease(p.note || 'A3', '4n', time, vel) };
-  }
-  if (p.kind === 'tinkle') {
-    const s = new Tone.FMSynth({ harmonicity: 3.5, modulationIndex: 8, envelope: { attack: 0.001, decay: 0.5, sustain: 0, release: 0.6 }, modulationEnvelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } });
-    s.volume.value = vol; s.connect(bus);
-    return { play: (time, vel) => s.triggerAttackRelease(pick(p.notes), '16n', time, vel) };
-  }
-  // tick (orologio) e click (palle da biliardo): brevi rumori filtrati
-  const filt = p.kind === 'tick' ? new Tone.Filter(4000, 'highpass') : new Tone.Filter(1800, 'bandpass');
-  const n = new Tone.NoiseSynth({ noise: { type: 'white' }, envelope: { attack: 0.001, decay: p.kind === 'tick' ? 0.03 : 0.05, sustain: 0 } });
-  n.volume.value = vol; n.connect(filt); filt.connect(bus);
-  return { play: (time, vel) => n.triggerAttackRelease('64n', time, vel) };
-}
-
-function buildRoomMusic(room, makeBus) {
-  const m = MUSIC[room.name];
-  if (!m) return;
-  const beat = 60 / m.bpm;
-  const bus = makeBus(m.reverb);
-  room.gain = bus;
-  const active = () => room.w > 0.04;       // se sei lontano, la sala non suona (e non consuma)
-
-  if (m.pad) {
-    const pad = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: m.pad.wave || 'sine' },
-      envelope: { attack: m.pad.attack, decay: 0.5, sustain: 0.8, release: m.pad.release || 3 },
-    });
-    pad.volume.value = m.pad.vol;
-    pad.connect(bus);
-    const every = m.pad.every || 4;
-    new Tone.Loop(time => {
-      if (!active()) return;
-      pad.triggerAttackRelease(m.pad.notes, beat * every * 0.95, time, 0.6);
-    }, beat * every).start(0);
-  }
-
-  if (m.lead) {
-    const lead = makeLead(m.lead.type, bus, m.lead.vol);
-    const notes = m.lead.notes;
-    const step = beat / 2;
-    let idx = Math.floor(notes.length / 2), count = 0;
-    new Tone.Loop(time => {
-      count++;
-      if (!active() || Math.random() > m.lead.density) return;
-      idx = clampInt(idx + pick([-2, -1, -1, 0, 1, 1, 2]), 0, notes.length - 1);   // melodia che sale e scende per gradi
-      const t = time + (m.swing && count % 2 === 0 ? step * m.swing : 0);
-      lead.play(notes[idx], beat * (m.lead.dur || 0.5), t, 0.5 + Math.random() * 0.4);
-    }, step).start(0);
-  }
-
-  if (m.bass) {
-    const b = new Tone.Synth({ oscillator: { type: 'triangle' }, envelope: { attack: 0.02, decay: 0.3, sustain: 0.4, release: 0.5 } });
-    b.volume.value = m.bass.vol;
-    b.connect(bus);
-    let i = 0;
-    new Tone.Loop(time => {
-      const note = m.bass.notes[i++ % m.bass.notes.length];
-      if (!active() || Math.random() > (m.bass.prob ?? 1)) return;
-      b.triggerAttackRelease(note, beat * 0.8, time, 0.7);
-    }, beat).start(0);
-  }
-
-  (m.perc || []).forEach(p => {
-    const v = makePerc(p, bus);
-    new Tone.Loop(time => {
-      if (!active() || Math.random() > p.prob) return;
-      v.play(time, 0.4 + Math.random() * 0.5);
-    }, beat * (p.every || 1)).start(0);
-  });
-}
-
 async function startAudio() {
   if (audioReady) return;
   await Tone.start();
+  const transport = Tone.getTransport ? Tone.getTransport() : Tone.Transport;
 
   const limiter = new Tone.Limiter(-2).toDestination();
   const master = new Tone.Gain(0.9).connect(limiter);
@@ -636,17 +444,10 @@ async function startAudio() {
   await reverb.generate();
   reverb.connect(master);
 
-  // Ogni sala ha il suo "canale": suono diretto + una quantità di eco
-  const makeBus = send => {
-    const g = new Tone.Gain(0);
-    g.connect(master);
-    const s = new Tone.Gain(send);
-    g.connect(s);
-    s.connect(reverb);
-    return g;
-  };
+  const bus = new Tone.Gain(1).connect(master);
+  const send = new Tone.Gain(0.5);
+  bus.connect(send); send.connect(reverb);
 
-  // Bordone di RE sempre presente: collega tutte le sale
   const drone = new Tone.PolySynth(Tone.Synth, {
     oscillator: { type: 'sine' },
     envelope: { attack: 6, decay: 0, sustain: 1, release: 6 },
@@ -655,80 +456,97 @@ async function startAudio() {
   drone.connect(master);
   drone.triggerAttack(['D2', 'A2']);
 
-  // Quadri di prova (solo per la stanza di prova)
-  ANCHORS.forEach(a => {
-    const beat = 60 / a.bpm;
-    a.gain = makeBus(0.5);
-
-    a.pad = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: 'sine' },
-      envelope: { attack: 2, decay: 0.5, sustain: 0.8, release: 3 },
-    }).connect(a.gain);
-    a.pad.volume.value = -10;
-
-    a.lead = new Tone.Synth({
-      oscillator: { type: a.wave },
-      envelope: { attack: 0.02, decay: 0.3, sustain: 0.1, release: 1.2 },
-    }).connect(a.gain);
-    a.lead.volume.value = -14;
-
-    new Tone.Loop(time => {
-      if (a.w < 0.03) return;
-      a.pad.triggerAttackRelease(a.chord, beat * 3.5, time);
-    }, beat * 4).start(0);
-
-    new Tone.Loop(time => {
-      if (a.w < 0.03 || Math.random() > a.density) return;
-      const note = a.melody[Math.floor(Math.random() * a.melody.length)];
-      a.lead.triggerAttackRelease(note, beat * 0.5, time);
-    }, beat / 2).start(0);
+  // tre voci melodiche, mescolate in base alla luce del luogo
+  const mix = { bell: new Tone.Gain(0).connect(bus), pluck: new Tone.Gain(0).connect(bus), warm: new Tone.Gain(0).connect(bus) };
+  const leads = {
+    bell: makeLead('bell', mix.bell, -16),
+    pluck: makeLead('pluck', mix.pluck, -12),
+    warm: makeLead('warm', mix.warm, -13),
+  };
+  const pad = new Tone.PolySynth(Tone.Synth, {
+    oscillator: { type: 'triangle' },
+    envelope: { attack: 3, decay: 0.5, sustain: 0.8, release: 4 },
   });
+  pad.volume.value = -18; pad.connect(bus);
+  const bass = new Tone.Synth({ oscillator: { type: 'triangle' }, envelope: { attack: 0.02, decay: 0.3, sustain: 0.4, release: 0.5 } });
+  bass.volume.value = -15; bass.connect(bus);
+  const timp = new Tone.MembraneSynth({ pitchDecay: 0.05, octaves: 2, envelope: { attack: 0.001, decay: 0.7, sustain: 0, release: 1 } });
+  timp.volume.value = -11; timp.connect(bus);
+  const tinkle = new Tone.FMSynth({ harmonicity: 3.5, modulationIndex: 8, envelope: { attack: 0.001, decay: 0.5, sustain: 0, release: 0.6 }, modulationEnvelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } });
+  tinkle.volume.value = -24; tinkle.connect(bus);
 
-  // Le sale del museo
-  ROOMS.forEach(r => buildRoomMusic(r, makeBus));
+  engine = { mode: 'dorian', mix, send, transport };
+  const mm = () => smoothMood;
+  let deg = 4, bassI = 0;
 
-  const transport = Tone.getTransport ? Tone.getTransport() : Tone.Transport;
+  // accordi: cambiano ogni 2 battute, dalla scala del momento
+  new Tone.Loop(time => {
+    const sc = scaleNotes(engine.mode, 'D3', 2);
+    const root = pick([0, 0, 2, 3, 4]);
+    pad.triggerAttackRelease([sc[root], sc[root + 2], sc[root + 4]], '2m', time, 0.55);
+  }, '2m').start(0);
+
+  // melodia
+  new Tone.Loop(time => {
+    const m = mm();
+    const density = 0.1 + 0.5 * m.bright + 0.1 * m.sat;
+    if (Math.random() > density) return;
+    const sc = scaleNotes(engine.mode, 'D4', 2);
+    deg = clampInt(deg + pick([-2, -1, -1, 0, 1, 1, 2]), 0, sc.length - 1);
+    const note = sc[deg];
+    const w = { bell: engine.mix.bell.gain.value, pluck: engine.mix.pluck.gain.value, warm: engine.mix.warm.gain.value };
+    const tot = w.bell + w.pluck + w.warm || 1;
+    let r = Math.random() * tot, which = 'warm';
+    if ((r -= w.bell) < 0) which = 'bell'; else if ((r -= w.pluck) < 0) which = 'pluck';
+    const hi = which === 'bell' ? Tone.Frequency(note).transpose(12).toNote() : note;
+    leads[which].play(hi, which === 'warm' ? '4n' : '8n', time, 0.5 + Math.random() * 0.4);
+  }, '8n').start(0);
+
+  // basso
+  new Tone.Loop(time => {
+    const m = mm();
+    if (m.bright < 0.25 || Math.random() > 0.55 + 0.3 * m.bright) return;
+    const sc = scaleNotes(engine.mode, 'D2', 1);
+    bass.triggerAttackRelease(sc[[0, 0, 4, 2, 0, 3][bassI++ % 6]], '4n', time, 0.7);
+  }, '4n').start(0);
+
+  // tamburi nei luoghi scuri
+  new Tone.Loop(time => {
+    const m = mm();
+    if (m.bright > 0.4 || Math.random() > 0.5) return;
+    timp.triggerAttackRelease('D2', '8n', time, 0.5 + Math.random() * 0.4);
+  }, '2n').start(0);
+
+  // campanelle nei luoghi con colori vivi
+  new Tone.Loop(time => {
+    const m = mm();
+    if (m.sat < 0.35 || Math.random() > (m.sat - 0.25) * 0.6) return;
+    const sc = scaleNotes(engine.mode, 'D6', 1);
+    tinkle.triggerAttackRelease(pick(sc), '16n', time, 0.4 + Math.random() * 0.4);
+  }, '8n').start(0);
+
   transport.start();
   audioReady = true;
 }
 
-// Volume di ogni sala in base a quanto sei vicino: dentro = pieno, vicino a una porta = si sente appena
-const FADE_DIST = 4;   // metri
-function updateRooms(dt) {
+// Ogni frame avvicina l'atmosfera attuale a quella del punto in cui sei, e di conseguenza la musica
+function updateMusic(dt) {
   if (!modelLoaded) return;
-  const x = camera.position.x, z = camera.position.z;
-  ROOMS.forEach(r => {
-    const dx = Math.max(r.x[0] - x, 0, x - r.x[1]);
-    const dz = Math.max(r.z[0] - z, 0, z - r.z[1]);
-    const target = Math.max(0, 1 - Math.hypot(dx, dz) / FADE_DIST);
-    r.w += (target - r.w) * Math.min(1, dt * 2.5);
-    if (r.gain) r.gain.gain.rampTo(0.9 * Math.pow(r.w, 1.5), 0.3);
-  });
-}
-
-// =====================================================================
-//  PESI: QUALE QUADRO STO GUARDANDO / QUANTO SONO VICINO
-// =====================================================================
-const dir = new THREE.Vector3();
-const tmp = new THREE.Vector3();
-function updateAnchors(dt) {
-  camera.getWorldDirection(dir);
-  let best = null;
-  ANCHORS.forEach(a => {
-    tmp.set(...a.pos).sub(camera.position);
-    const dist = tmp.length();
-    const facing = Math.max(0, dir.dot(tmp.normalize()));
-    const target = modelLoaded ? 0 : Math.max(0, 1 - dist / a.radius) * (0.3 + 0.7 * facing);
-    a.w += (target - a.w) * Math.min(1, dt * 3);
-    if (a.gain) a.gain.gain.rampTo(a.w, 0.2);
-    if (!best || a.w > best.w) best = a;
-  });
-  if (best && best.w > 0.25) {
-    label.textContent = best.title;
-    label.style.opacity = 1;
-  } else {
-    label.style.opacity = 0;
+  moodTimer += dt;
+  if (moodTimer > 0.3) {
+    moodTimer = 0;
+    mood = moodAt(world.grid, camera.position.x, camera.position.z, 3);
   }
+  const k = Math.min(1, dt * 0.8);       // cambio lento: ~3 secondi
+  for (const key of Object.keys(smoothMood)) smoothMood[key] += (mood[key] - smoothMood[key]) * k;
+  if (!engine) return;
+  const m = smoothMood;
+  engine.transport.bpm.rampTo(52 + 50 * m.bright, 1);
+  engine.send.gain.rampTo(0.3 + 0.7 * m.open, 1);
+  engine.mix.bell.gain.rampTo(Math.max(0, Math.min(1, m.bright * 1.5 - 0.4)), 1);
+  engine.mix.warm.gain.rampTo(Math.max(0, Math.min(1, 1 - m.bright * 1.5)), 1);
+  engine.mix.pluck.gain.rampTo(Math.max(0, 1 - Math.abs(m.bright - 0.5) * 2.2), 1);
+  engine.mode = m.bright < 0.3 ? 'aeolian' : m.warm > 0.55 ? (m.bright > 0.6 ? 'major' : 'mixolydian') : 'dorian';
 }
 
 // =====================================================================
@@ -737,22 +555,14 @@ function updateAnchors(dt) {
 const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
-  const dt = clock.getDelta();
-  if (controls.isLocked) {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (controls.isLocked && modelLoaded) {
     const speed = (keys.ShiftLeft || keys.ShiftRight ? 6 : 3) * dt;
-    if (keys.KeyW) controls.moveForward(speed);
-    if (keys.KeyS) controls.moveForward(-speed);
-    if (keys.KeyD) controls.moveRight(speed);
-    if (keys.KeyA) controls.moveRight(-speed);
+    move((keys.KeyW ? speed : 0) - (keys.KeyS ? speed : 0), (keys.KeyD ? speed : 0) - (keys.KeyA ? speed : 0));
     camera.position.y = eyeY;
-    if (modelLoaded) {
-      camera.position.x = THREE.MathUtils.clamp(camera.position.x, BOUNDS.minX, BOUNDS.maxX);
-      camera.position.z = THREE.MathUtils.clamp(camera.position.z, BOUNDS.minZ, BOUNDS.maxZ);
-    }
   }
-  updateAnchors(dt);
-  updateRooms(dt);
-  updateRoomAndMap();
+  updateMusic(dt);
+  drawMinimap();
   renderer.render(scene, camera);
 }
 animate();
