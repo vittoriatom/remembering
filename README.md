@@ -110,6 +110,7 @@ The size of the player's body for collisions is in `canStand` in `src/analyze.js
 
 ## Credits
 
-3D model: *[add the author or source, and the licence]*.
-
-If you use a model from a third party (for example from Sketchfab), credit the author as the licence requires, and set `MODEL_CREDIT` in `src/main.js` so the credit appears on the page.
+Vittoria Tomiati
+Sara Naima D'Angelo
+Damiano Carrara 
+Paolo Hernandez
