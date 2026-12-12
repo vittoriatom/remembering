@@ -2,17 +2,28 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
-import * as Tone from 'tone';
 import { analyzeCloud, canStand, moodAt } from './analyze.js';
+import { initUI, isTypingInInput } from './ui.js';
+import { generateMusicProfile } from './profileGenerator.js';
+import {
+  unlockAudio,
+  startAudioProfile,
+  applyAudioProfile,
+  updateAudio,
+  disposeAudio,
+  toggleMute,
+  isAudioReady,
+  getAnchorWeights,
+} from './audioEngine.js';
 
 // =====================================================================
 //  IMPOSTAZIONI
-//  Basta mettere un file .glb in public/ e chiamarlo render.glb
-//  (oppure aprire la pagina con  ?model=nomefile.glb ).
+//  Puoi scegliere un modello in public/, caricare un .glb locale dalla UI
+//  oppure aprire la pagina con  ?model=nomefile.glb .
 //  Tutto il resto (pavimento, scala, partenza, mappa, musica) è automatico.
 // =====================================================================
-const MODEL_FILE = '/' + (new URLSearchParams(location.search).get('model') || 'render.glb');
-const MAX_POINTS = 3000000;       // massimo di punti (abbassalo, es. 1500000, se il computer è lento)
+const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render.glb';
+const MIN_POINTS = 350000;        // soglia minima di punti per modelli piccoli
 const POINTS_PER_M2 = 2500;       // densità desiderata: i modelli piccoli usano meno punti
 const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
 const MODEL_CREDIT = '';          // es. 'Modello 3D: Nome Autore · CC BY 4.0' (appare in basso a sinistra)
@@ -22,10 +33,18 @@ const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in pun
 //  STATO
 // =====================================================================
 let world = null;                 // risultato dell'analisi (si riempie dopo il caricamento)
+let currentProfile = null;        // profilo musicale JSON corrente
 let modelLoaded = false;
 let collisions = true;
 let eyeY = EYE_HEIGHT;
-let audioReady = false;
+let audioUnlocked = false;
+let currentCloudPoints = null;
+let anchorMarkers = [];
+let showAnchors = true;
+let loadGeneration = 0;
+let profileGeneration = 0;
+let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
+let maxPoints = 1000000;
 
 // =====================================================================
 //  SCENA
@@ -96,11 +115,97 @@ const dotMaterial = new THREE.ShaderMaterial({
     }`,
 });
 
+function disposeCloud() {
+  if (!currentCloudPoints) return;
+  scene.remove(currentCloudPoints);
+  currentCloudPoints.geometry.dispose();
+  currentCloudPoints = null;
+}
+
+function createAnchorGlowTexture() {
+  const size = 64;
+  const cv = document.createElement('canvas');
+  cv.width = size; cv.height = size;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0.0, 'rgba(255, 246, 220, 0.95)');
+  g.addColorStop(0.22, 'rgba(255, 214, 140, 0.55)');
+  g.addColorStop(0.55, 'rgba(255, 185, 100, 0.14)');
+  g.addColorStop(1.0, 'rgba(255, 185, 100, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(cv);
+  return tex;
+}
+const anchorGlowTex = createAnchorGlowTexture();
+
+function disposeAnchorMarkers() {
+  for (const m of anchorMarkers) {
+    scene.remove(m.sprite);
+    m.sprite.material.dispose();
+  }
+  anchorMarkers = [];
+}
+
+function buildAnchorMarkers(anchors = []) {
+  disposeAnchorMarkers();
+  anchors.forEach((a, idx) => {
+    const mat = new THREE.SpriteMaterial({
+      map: anchorGlowTex,
+      color: 0xffd996,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(a.pos[0], a.pos[1] - 0.15, a.pos[2]);
+    sprite.scale.set(0.45, 0.45, 1);
+    sprite.visible = showAnchors;
+    scene.add(sprite);
+    anchorMarkers.push({ id: a.id, phase: idx * 1.6, sprite, baseY: a.pos[1] - 0.15 });
+  });
+}
+
+function updateAnchorMarkers(elapsed) {
+  if (!anchorMarkers.length) return;
+  const weights = getAnchorWeights();
+  const wMap = new Map(weights.map(x => [x.id, x.w]));
+  for (const m of anchorMarkers) {
+    m.sprite.visible = showAnchors;
+    if (!showAnchors) continue;
+    const w = wMap.get(m.id) || 0;
+    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 1.4 + m.phase);
+    const s = 0.38 + pulse * 0.09 + w * 0.28;
+    m.sprite.scale.set(s, s, 1);
+    m.sprite.position.y = m.baseY + Math.sin(elapsed * 0.9 + m.phase) * 0.04;
+    m.sprite.material.opacity = 0.28 + pulse * 0.12 + w * 0.48;
+  }
+}
+
 function addCloud(geometry) {
+  disposeCloud();
   const points = new THREE.Points(geometry, dotMaterial);
   points.frustumCulled = false;
   scene.add(points);
+  currentCloudPoints = points;
   return points;
+}
+
+function disposeGltfScene(root) {
+  if (!root) return;
+  root.traverse(obj => {
+    if (!obj.isMesh) return;
+    obj.geometry?.dispose?.();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (!m) continue;
+      for (const val of Object.values(m)) {
+        if (val && val.isTexture) val.dispose?.();
+      }
+      m.dispose?.();
+    }
+  });
 }
 
 // =====================================================================
@@ -109,14 +214,20 @@ function addCloud(geometry) {
 const debug = document.getElementById('debug');
 const nextFrame = () => new Promise(r => setTimeout(r, 0));
 
-function readTexture(tex) {
+function readTexture(tex, cache) {
   if (!tex || !tex.image) return null;
+  if (cache && cache.has(tex.uuid)) return cache.get(tex.uuid);
   const img = tex.image;
+  const w = img.width || img.naturalWidth || 0;
+  const h = img.height || img.naturalHeight || 0;
+  if (!w || !h) return null;
   const cv = document.createElement('canvas');
-  cv.width = img.width; cv.height = img.height;
+  cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(img, 0, 0);
-  return { data: ctx.getImageData(0, 0, cv.width, cv.height).data, w: cv.width, h: cv.height };
+  const decoded = { data: ctx.getImageData(0, 0, w, h).data, w, h };
+  if (cache) cache.set(tex.uuid, decoded);
+  return decoded;
 }
 
 function meshArea(mesh) {
@@ -133,12 +244,12 @@ function meshArea(mesh) {
   return area;
 }
 
-async function meshToPoints(root, onProgress) {
+async function meshToPoints(root, pointBudget, onProgress, isCancelled) {
   const meshes = [];
   root.updateMatrixWorld(true);
   root.traverse(o => {
     if (!o.isMesh || !o.geometry.attributes.position) return;
-    const matName = Array.isArray(o.material) ? '' : (o.material.name || '');
+    const matName = Array.isArray(o.material) ? '' : (o.material?.name || '');
     if (SKIP_NAMES.test(o.name) || SKIP_NAMES.test(matName)) return;
     if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // molte scansioni non hanno le normali
     meshes.push(o);
@@ -146,24 +257,31 @@ async function meshToPoints(root, onProgress) {
   if (!meshes.length) throw new Error('nessuna mesh nel file');
   const areas = meshes.map(meshArea);
   const totalArea = areas.reduce((s, x) => s + x, 0);
-  const TOTAL = Math.round(Math.min(MAX_POINTS, Math.max(600000, totalArea * POINTS_PER_M2)));
-  const counts = areas.map(a => Math.round(TOTAL * a / totalArea));
+  const minPts = Math.min(MIN_POINTS, pointBudget);
+  const TOTAL = totalArea > 1e-6
+    ? Math.round(Math.min(pointBudget, Math.max(minPts, totalArea * POINTS_PER_M2)))
+    : pointBudget;
+  const counts = totalArea > 1e-6
+    ? areas.map(a => Math.round(TOTAL * a / totalArea))
+    : meshes.map(() => Math.max(1, Math.round(TOTAL / meshes.length)));
   const total = counts.reduce((s, x) => s + x, 0);
 
   const pos = new Float32Array(total * 3);
   const col = new Float32Array(total * 3);
   const nor = new Float32Array(total * 3);
+  const texCache = new Map();
   let k = 0, sinceYield = 0;
   const p = new THREE.Vector3(), nrm = new THREE.Vector3();
   const c = new THREE.Color(), uv = new THREE.Vector2();
 
   for (let i = 0; i < meshes.length; i++) {
+    if (isCancelled?.()) return null;
     const mesh = meshes[i];
     const count = counts[i];
     if (count < 1) continue;
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-    const tex = readTexture(mat.map);
-    const baseColor = mat.color || new THREE.Color(0.7, 0.7, 0.7);
+    const tex = readTexture(mat?.map, texCache);
+    const baseColor = mat?.color || new THREE.Color(0.7, 0.7, 0.7);
     const hasVertexColor = !!mesh.geometry.attributes.color;
     const sampler = new MeshSurfaceSampler(mesh).build();
     for (let j = 0; j < count; j++) {
@@ -190,10 +308,17 @@ async function meshToPoints(root, onProgress) {
         sinceYield = 0;
         onProgress(k / total);
         await nextFrame();
+        if (isCancelled?.()) return null;
       }
     }
   }
-  return { pos: pos.slice(0, k * 3), col: col.slice(0, k * 3), nor: nor.slice(0, k * 3), count: k };
+  texCache.clear();
+  return {
+    pos: k === total ? pos : pos.subarray(0, k * 3),
+    col: k === total ? col : col.subarray(0, k * 3),
+    nor: k === total ? nor : nor.subarray(0, k * 3),
+    count: k,
+  };
 }
 
 // Stanza di prova, se non c'è nessun modello
@@ -217,26 +342,63 @@ function loadGLB(url, onProgress) {
   return new Promise((resolve, reject) => new GLTFLoader().load(url, resolve, onProgress, reject));
 }
 
-async function loadScene() {
+async function loadScene(source = currentSource) {
+  currentSource = source;
+  const gen = ++loadGeneration;
+  const isCancelled = () => gen !== loadGeneration;
+  const setStatus = msg => {
+    debug.textContent = msg;
+    ui.setLoading(msg);
+  };
+
+  if (controls.isLocked) controls.unlock();
+  modelLoaded = false;
+  world = null;
+  currentProfile = null;
+  disposeAudio();
+  disposeAnchorMarkers();
+  disposeCloud();
+  ui.setAnchors([]);
+  ui.setProfileInfo(null);
+  minimap.style.display = 'none';
+
   let cloud;
+  let usedDemo = false;
   try {
-    const head = await fetch(MODEL_FILE, { method: 'HEAD' });
-    const type = head.headers.get('content-type') || '';
-    if (!head.ok || type.includes('html')) throw new Error('modello non trovato');
-    debug.textContent = 'Scarico il modello...';
-    const gltf = await loadGLB(MODEL_FILE, xhr => {
-      if (xhr.total) debug.textContent = 'Scarico il modello... ' + Math.round(xhr.loaded / xhr.total * 100) + '%';
+    if (!source.isBlob) {
+      setStatus(`Verifico ${source.name}...`);
+      const head = await fetch(source.url, { method: 'HEAD' });
+      if (isCancelled()) return;
+      const type = head.headers.get('content-type') || '';
+      if (!head.ok || type.includes('html')) throw new Error('modello non trovato');
+    }
+    setStatus(`Scarico ${source.name}...`);
+    const gltf = await loadGLB(source.url, xhr => {
+      if (!isCancelled() && xhr.total) {
+        setStatus(`Scarico ${source.name}... ${Math.round(xhr.loaded / xhr.total * 100)}%`);
+      }
     });
+    if (isCancelled()) { disposeGltfScene(gltf.scene); return; }
     gltf.scene.updateMatrixWorld(true);
-    cloud = await meshToPoints(gltf.scene, f => (debug.textContent = 'Preparo i punti... ' + Math.round(f * 100) + '%'));
+    cloud = await meshToPoints(
+      gltf.scene,
+      maxPoints,
+      f => setStatus(`Preparo i punti... ${Math.round(f * 100)}%`),
+      isCancelled,
+    );
+    disposeGltfScene(gltf.scene);
+    if (isCancelled() || !cloud) return;
   } catch (err) {
+    if (isCancelled()) return;
     console.error(err);
-    debug.textContent = 'Modello non caricato (' + (err.message || err) + '): stanza di prova';
+    usedDemo = true;
+    setStatus(`Modello non caricato (${err.message || err}): stanza di prova`);
     cloud = makeDemoCloud();
   }
 
-  debug.textContent = 'Analizzo lo spazio...';
+  setStatus('Analizzo lo spazio...');
   await nextFrame();
+  if (isCancelled()) return;
   world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
 
   const g = new THREE.BufferGeometry();
@@ -253,12 +415,36 @@ async function loadScene() {
   camera.position.set(world.start.x, eyeY, world.start.z);
   camera.rotation.set(0, world.start.yaw, 0);
   buildMinimap();
+  buildAnchorMarkers(world.anchors);
+  ui.setAnchors(world.anchors);
+  moodTimer = 1;
   modelLoaded = true;
   minimap.style.display = 'block';
   debug.textContent = '';
+  const ptsK = Math.round(cloud.count / 1000);
+  const nAnc = world.anchors.length;
+  const vol = Math.round(world.spaceFeatures.volume);
+  ui.setReady(usedDemo
+    ? `Stanza di prova · ${ptsK}k punti · ${nAnc} ancore`
+    : `${source.name} · ${ptsK}k punti · ~${vol} m³ · ${nAnc} ancore`);
   if (MODEL_CREDIT) document.getElementById('credit').textContent = MODEL_CREDIT;
-  console.log('Analisi:', { scala: world.scale, pavimento: world.floorY.toFixed(2), soffitto: world.ceilY.toFixed(2),
-    partenza: world.start, punti: cloud.count });
+
+  // Al caricamento del modello usa subito il profilo locale (nessuna chiamata Gemini finché non c'è un prompt attivo)
+  await regenerateProfile({ applyNow: audioUnlocked, expectedLoadGen: gen, useAI: false });
+  if (isCancelled()) return;
+  if (ui.getMemoryText()) ui.markDirty();
+
+  console.log('Analisi:', {
+    modello: source.name,
+    scala: world.scale,
+    pavimento: world.floorY.toFixed(2),
+    soffitto: world.ceilY.toFixed(2),
+    partenza: world.start,
+    punti: cloud.count,
+    spaceFeatures: world.spaceFeatures,
+    anchors: world.anchors,
+    profile: currentProfile,
+  });
 }
 
 // =====================================================================
@@ -306,6 +492,29 @@ function drawMinimap() {
   mctx.clearRect(0, 0, MM_W, MM_H);
   mctx.imageSmoothingEnabled = false;
   mctx.drawImage(mapImg, 0, 0, MM_W, MM_H);
+  // ancore automatiche sulla minimappa con alone proporzionale al peso w
+  const weights = getAnchorWeights();
+  const wMap = new Map(weights.map(x => [x.id, x.w]));
+  mctx.font = '9px monospace';
+  mctx.textAlign = 'center';
+  mctx.textBaseline = 'middle';
+  (world.anchors || []).forEach((a, idx) => {
+    const [ax, ay] = toMap(a.pos[0], a.pos[2]);
+    const w = wMap.get(a.id) || 0;
+    if (w > 0.02) {
+      mctx.strokeStyle = `rgba(255, 214, 140, ${(0.22 + w * 0.65).toFixed(2)})`;
+      mctx.lineWidth = 1.2;
+      mctx.beginPath();
+      mctx.arc(ax, ay, 5 + w * 7, 0, Math.PI * 2);
+      mctx.stroke();
+    }
+    mctx.fillStyle = `rgba(255, 214, 140, ${(0.55 + w * 0.45).toFixed(2)})`;
+    mctx.beginPath();
+    mctx.arc(ax, ay, 3.2, 0, Math.PI * 2);
+    mctx.fill();
+    mctx.fillStyle = 'rgba(255, 244, 220, 0.85)';
+    mctx.fillText(String(idx + 1), ax, ay - 8);
+  });
   const [px, py] = toMap(camera.position.x, camera.position.z);
   camera.getWorldDirection(dirV);
   mctx.save();
@@ -323,35 +532,72 @@ function drawMinimap() {
 //  CONTROLLI
 // =====================================================================
 const controls = new PointerLockControls(camera, document.body);
-const intro = document.getElementById('intro');
 const keys = {};
+const clearKeys = () => { for (const k of Object.keys(keys)) keys[k] = false; };
 
-intro.addEventListener('click', async () => {
-  if (!modelLoaded) return;
-  controls.lock();
-  try { await startAudio(); } catch (err) { console.error('Errore audio:', err); }
+const ui = initUI({
+  initialModel: INITIAL_MODEL,
+  initialQuality: 'medium',
+  onSelectModel(source) {
+    loadScene(source);
+  },
+  onChangeQuality(newMaxPoints) {
+    maxPoints = newMaxPoints;
+    loadScene(currentSource);
+  },
+  async onRegenerate() {
+    if (!modelLoaded || !world) return;
+    await regenerateProfile({ applyNow: audioUnlocked, useAI: true });
+  },
+  async onEnter() {
+    if (!modelLoaded || !world) return;
+    controls.lock();
+    try {
+      await unlockAudio();
+      audioUnlocked = true;
+      if (ui.isDirty() || !currentProfile) {
+        await regenerateProfile({ applyNow: true, useAI: true });
+      } else if (!isAudioReady()) {
+        await startAudioProfile(currentProfile);
+      }
+    } catch (err) {
+      console.error('Errore audio:', err);
+    }
+  },
 });
-controls.addEventListener('lock', () => (intro.style.display = 'none'));
-controls.addEventListener('unlock', () => (intro.style.display = 'flex'));
+maxPoints = ui.getMaxPoints();
+
+controls.addEventListener('lock', () => ui.setVisible(false));
+controls.addEventListener('unlock', () => { clearKeys(); ui.setVisible(true); });
+addEventListener('blur', clearKeys);
 
 addEventListener('keydown', e => {
+  if (isTypingInInput(e)) return;
   keys[e.code] = true;
   if (e.code === 'KeyP') {
     const p = camera.position;
     const m = mood;
-    debug.textContent = `Posizione [${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}] · luce ${m.bright.toFixed(2)} colore ${m.sat.toFixed(2)} caldo ${m.warm.toFixed(2)} spazio ${m.open.toFixed(2)}`;
+    const weights = getAnchorWeights();
+    const wTxt = weights.length
+      ? ' · w[' + weights.map(x => `${x.id}:${x.w.toFixed(2)}`).join(' ') + ']'
+      : '';
+    const moodTxt = currentProfile?.moodLabel ? ` · ${currentProfile.moodLabel} (${currentProfile.rootNote})` : '';
+    debug.textContent = `Pos [${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}] · luce ${m.bright.toFixed(2)} caldo ${m.warm.toFixed(2)} open ${m.open.toFixed(2)} dett ${m.detail.toFixed(2)}${wTxt}${moodTxt}`;
     console.log(debug.textContent);
   }
   if (e.code === 'KeyC') {
     collisions = !collisions;
     debug.textContent = collisions ? 'Muri attivi' : 'Muri disattivati (puoi attraversare tutto)';
   }
-  if (e.code === 'KeyV' && audioReady) {
-    const dest = Tone.getDestination ? Tone.getDestination() : Tone.Destination;
-    dest.mute = !dest.mute;
-    debug.textContent = dest.mute ? 'Audio spento' : 'Audio acceso';
+  if (e.code === 'KeyV') {
+    const isMuted = toggleMute();
+    debug.textContent = isMuted ? 'Audio spento' : 'Audio acceso';
   }
   if (e.code === 'KeyM') minimap.style.display = minimap.style.display === 'none' ? 'block' : 'none';
+  if (e.code === 'KeyH') {
+    showAnchors = !showAnchors;
+    debug.textContent = showAnchors ? 'Aloni ancore 3D visibili' : 'Aloni ancore 3D nascosti';
+  }
   if (e.code === 'KeyF') dotMaterial.uniforms.uFogAmt.value = dotMaterial.uniforms.uFogAmt.value > 0 ? 0 : 0.85;
   if (e.code === 'KeyZ' || e.code === 'KeyX') {
     dotSize = e.code === 'KeyZ' ? Math.max(4, dotSize - 2) : Math.min(60, dotSize + 2);
@@ -377,161 +623,50 @@ function move(forward, right) {
 }
 
 // =====================================================================
-//  MUSICA CHE SI ADATTA AL LUOGO
-//  Ogni punto del modello ha un'"atmosfera" ricavata dai suoi colori:
-//   luce  -> velocità, strumenti (campane se è chiaro, suono caldo se è scuro), scala musicale
-//   caldo -> scala maggiore (colori caldi) o minore (colori freddi)
-//   colore-> piccoli suoni brillanti
-//   spazio-> quanta eco (ambienti ampi = molta eco)
-//   luogo molto scuro -> tamburi profondi
-//  Tutto resta sulla nota RE, così i passaggi non stonano.
+//  GENERAZIONE PROFILO MUSICALE (Gemini Flash + Fallback locale)
 // =====================================================================
-const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const MODES = {
-  aeolian:    [0, 2, 3, 5, 7, 8, 10],
-  dorian:     [0, 2, 3, 5, 7, 9, 10],
-  mixolydian: [0, 2, 4, 5, 7, 9, 10],
-  major:      [0, 2, 4, 7, 9],
-};
-function scaleNotes(mode, root, octaves) {
-  const steps = MODES[mode], out = [];
-  for (let o = 0; o < octaves; o++) for (const s of steps) out.push(Tone.Frequency(root).transpose(s + 12 * o).toNote());
-  return out;
-}
-
-let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5 };
-const smoothMood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5 };
-let moodTimer = 0;
-let engine = null;
-
-function makeLead(type, bus, vol) {
-  let synth, filt = null;
-  switch (type) {
-    case 'bell':
-      synth = new Tone.FMSynth({
-        harmonicity: 3.01, modulationIndex: 12, oscillator: { type: 'sine' },
-        envelope: { attack: 0.005, decay: 1.8, sustain: 0, release: 3 },
-        modulation: { type: 'square' },
-        modulationEnvelope: { attack: 0.002, decay: 0.4, sustain: 0, release: 0.5 },
-      });
-      break;
-    case 'pluck':
-      synth = new Tone.PluckSynth({ attackNoise: 1.2, dampening: 3800, resonance: 0.95 });
-      break;
-    default:   // 'warm'
-      synth = new Tone.Synth({ oscillator: { type: 'triangle' }, envelope: { attack: 0.08, decay: 0.5, sustain: 0.3, release: 1.6 } });
-      filt = new Tone.Filter(1600, 'lowpass');
+async function regenerateProfile({ applyNow = false, expectedLoadGen = loadGeneration, useAI = true } = {}) {
+  if (!world) return null;
+  const pGen = ++profileGeneration;
+  ui.setGenerating(true);
+  try {
+    const result = await generateMusicProfile({
+      memoryText: ui.getMemoryText(),
+      spaceFeatures: world.spaceFeatures,
+      anchors: world.anchors,
+      useAI,
+    });
+    if (pGen !== profileGeneration || expectedLoadGen !== loadGeneration) return null;
+    currentProfile = result.profile;
+    ui.clearDirty();
+    ui.setAnchors(currentProfile.anchors);
+    ui.setProfileInfo({
+      source: result.source,
+      moodLabel: result.moodLabel,
+      rootNote: currentProfile.rootNote,
+      bpm: currentProfile.global.bpm,
+      warning: result.warning,
+    });
+    if (applyNow && audioUnlocked) {
+      await applyAudioProfile(currentProfile);
+    }
+    return result;
+  } catch (err) {
+    console.error('Errore generazione profilo:', err);
+    return null;
+  } finally {
+    if (pGen === profileGeneration) ui.setGenerating(false);
   }
-  synth.volume.value = vol;
-  if (filt) { synth.connect(filt); filt.connect(bus); } else { synth.connect(bus); }
-  return {
-    play(note, dur, time, vel) {
-      if (type === 'pluck') synth.triggerAttack(note, time);
-      else synth.triggerAttackRelease(note, dur, time, vel);
-    },
-  };
 }
 
-async function startAudio() {
-  if (audioReady) return;
-  await Tone.start();
-  const transport = Tone.getTransport ? Tone.getTransport() : Tone.Transport;
+let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };
+const smoothMood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };
+let moodTimer = 0;
+const camForward = new THREE.Vector3();
+const camUp = new THREE.Vector3();
 
-  const limiter = new Tone.Limiter(-2).toDestination();
-  const master = new Tone.Gain(0.9).connect(limiter);
-  const reverb = new Tone.Reverb({ decay: 7, wet: 1 });
-  await reverb.generate();
-  reverb.connect(master);
-
-  const bus = new Tone.Gain(1).connect(master);
-  const send = new Tone.Gain(0.5);
-  bus.connect(send); send.connect(reverb);
-
-  const drone = new Tone.PolySynth(Tone.Synth, {
-    oscillator: { type: 'sine' },
-    envelope: { attack: 6, decay: 0, sustain: 1, release: 6 },
-  });
-  drone.volume.value = -26;
-  drone.connect(master);
-  drone.triggerAttack(['D2', 'A2']);
-
-  // tre voci melodiche, mescolate in base alla luce del luogo
-  const mix = { bell: new Tone.Gain(0).connect(bus), pluck: new Tone.Gain(0).connect(bus), warm: new Tone.Gain(0).connect(bus) };
-  const leads = {
-    bell: makeLead('bell', mix.bell, -16),
-    pluck: makeLead('pluck', mix.pluck, -12),
-    warm: makeLead('warm', mix.warm, -13),
-  };
-  const pad = new Tone.PolySynth(Tone.Synth, {
-    oscillator: { type: 'triangle' },
-    envelope: { attack: 3, decay: 0.5, sustain: 0.8, release: 4 },
-  });
-  pad.volume.value = -18; pad.connect(bus);
-  const bass = new Tone.Synth({ oscillator: { type: 'triangle' }, envelope: { attack: 0.02, decay: 0.3, sustain: 0.4, release: 0.5 } });
-  bass.volume.value = -15; bass.connect(bus);
-  const timp = new Tone.MembraneSynth({ pitchDecay: 0.05, octaves: 2, envelope: { attack: 0.001, decay: 0.7, sustain: 0, release: 1 } });
-  timp.volume.value = -11; timp.connect(bus);
-  const tinkle = new Tone.FMSynth({ harmonicity: 3.5, modulationIndex: 8, envelope: { attack: 0.001, decay: 0.5, sustain: 0, release: 0.6 }, modulationEnvelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.2 } });
-  tinkle.volume.value = -24; tinkle.connect(bus);
-
-  engine = { mode: 'dorian', mix, send, transport };
-  const mm = () => smoothMood;
-  let deg = 4, bassI = 0;
-
-  // accordi: cambiano ogni 2 battute, dalla scala del momento
-  new Tone.Loop(time => {
-    const sc = scaleNotes(engine.mode, 'D3', 2);
-    const root = pick([0, 0, 2, 3, 4]);
-    pad.triggerAttackRelease([sc[root], sc[root + 2], sc[root + 4]], '2m', time, 0.55);
-  }, '2m').start(0);
-
-  // melodia
-  new Tone.Loop(time => {
-    const m = mm();
-    const density = 0.1 + 0.5 * m.bright + 0.1 * m.sat;
-    if (Math.random() > density) return;
-    const sc = scaleNotes(engine.mode, 'D4', 2);
-    deg = clampInt(deg + pick([-2, -1, -1, 0, 1, 1, 2]), 0, sc.length - 1);
-    const note = sc[deg];
-    const w = { bell: engine.mix.bell.gain.value, pluck: engine.mix.pluck.gain.value, warm: engine.mix.warm.gain.value };
-    const tot = w.bell + w.pluck + w.warm || 1;
-    let r = Math.random() * tot, which = 'warm';
-    if ((r -= w.bell) < 0) which = 'bell'; else if ((r -= w.pluck) < 0) which = 'pluck';
-    const hi = which === 'bell' ? Tone.Frequency(note).transpose(12).toNote() : note;
-    leads[which].play(hi, which === 'warm' ? '4n' : '8n', time, 0.5 + Math.random() * 0.4);
-  }, '8n').start(0);
-
-  // basso
-  new Tone.Loop(time => {
-    const m = mm();
-    if (m.bright < 0.25 || Math.random() > 0.55 + 0.3 * m.bright) return;
-    const sc = scaleNotes(engine.mode, 'D2', 1);
-    bass.triggerAttackRelease(sc[[0, 0, 4, 2, 0, 3][bassI++ % 6]], '4n', time, 0.7);
-  }, '4n').start(0);
-
-  // tamburi nei luoghi scuri
-  new Tone.Loop(time => {
-    const m = mm();
-    if (m.bright > 0.4 || Math.random() > 0.5) return;
-    timp.triggerAttackRelease('D2', '8n', time, 0.5 + Math.random() * 0.4);
-  }, '2n').start(0);
-
-  // campanelle nei luoghi con colori vivi
-  new Tone.Loop(time => {
-    const m = mm();
-    if (m.sat < 0.35 || Math.random() > (m.sat - 0.25) * 0.6) return;
-    const sc = scaleNotes(engine.mode, 'D6', 1);
-    tinkle.triggerAttackRelease(pick(sc), '16n', time, 0.4 + Math.random() * 0.4);
-  }, '8n').start(0);
-
-  transport.start();
-  audioReady = true;
-}
-
-// Ogni frame avvicina l'atmosfera attuale a quella del punto in cui sei, e di conseguenza la musica
 function updateMusic(dt) {
-  if (!modelLoaded) return;
+  if (!modelLoaded || !world) return;
   moodTimer += dt;
   if (moodTimer > 0.3) {
     moodTimer = 0;
@@ -539,29 +674,34 @@ function updateMusic(dt) {
   }
   const k = Math.min(1, dt * 0.8);       // cambio lento: ~3 secondi
   for (const key of Object.keys(smoothMood)) smoothMood[key] += (mood[key] - smoothMood[key]) * k;
-  if (!engine) return;
-  const m = smoothMood;
-  engine.transport.bpm.rampTo(52 + 50 * m.bright, 1);
-  engine.send.gain.rampTo(0.3 + 0.7 * m.open, 1);
-  engine.mix.bell.gain.rampTo(Math.max(0, Math.min(1, m.bright * 1.5 - 0.4)), 1);
-  engine.mix.warm.gain.rampTo(Math.max(0, Math.min(1, 1 - m.bright * 1.5)), 1);
-  engine.mix.pluck.gain.rampTo(Math.max(0, 1 - Math.abs(m.bright - 0.5) * 2.2), 1);
-  engine.mode = m.bright < 0.3 ? 'aeolian' : m.warm > 0.55 ? (m.bright > 0.6 ? 'major' : 'mixolydian') : 'dorian';
+
+  camera.getWorldDirection(camForward);
+  camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  updateAudio({
+    dt,
+    cameraPos: camera.position,
+    cameraForward: camForward,
+    cameraUp: camUp,
+    mood: smoothMood,
+  });
 }
 
 // =====================================================================
 //  LOOP
 // =====================================================================
 const clock = new THREE.Clock();
+let elapsed = 0;
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.1);
+  elapsed += dt;
   if (controls.isLocked && modelLoaded) {
     const speed = (keys.ShiftLeft || keys.ShiftRight ? 6 : 3) * dt;
     move((keys.KeyW ? speed : 0) - (keys.KeyS ? speed : 0), (keys.KeyD ? speed : 0) - (keys.KeyA ? speed : 0));
     camera.position.y = eyeY;
   }
   updateMusic(dt);
+  updateAnchorMarkers(elapsed);
   drawMinimap();
   renderer.render(scene, camera);
 }
