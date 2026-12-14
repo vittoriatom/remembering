@@ -33,7 +33,7 @@ Open the address shown in the terminal (usually `http://localhost:5173`) and cli
 
 ### The 3D model
 
-The program loads `public/render.glb`. To use another place, replace that file with any `.glb` model (a textured mesh from a 3D scan works best).
+The program loads `public/render_gtahouse.glb` by default. To use another place, pick one from the menu on the start screen, load a local `.glb` file, or add any `.glb` model to `public/` (a textured mesh from a 3D scan works best).
 
 You can also keep several models in `public/` and pick one from the address bar:
 
@@ -83,7 +83,7 @@ remembering/
 ├─ index.html        page, start screen, minimap
 ├─ package.json      dependencies (three, tone, vite)
 ├─ public/
-│  └─ render.glb     3D model to explore
+│  └─ render_gtahouse.glb   default 3D model to explore
 └─ src/
    ├─ main.js        points, shader, controls, minimap, music
    └─ analyze.js     automatic analysis of the model
@@ -95,7 +95,7 @@ The settings are at the top of `src/main.js`:
 
 | Setting | What it does |
 | --- | --- |
-| `MODEL_FILE` | Default model (`render.glb`) |
+| `INITIAL_MODEL` | Default model (`render_gtahouse.glb`) |
 | `MAX_POINTS` | Maximum number of points; lower it (for example to 1,500,000) on slower computers |
 | `POINTS_PER_M2` | Point density; higher means denser dots |
 | `EYE_HEIGHT` | Eye height above the floor, in metres |
