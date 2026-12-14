@@ -66,10 +66,15 @@ class Session:
     audio_seconds: float = 0.0
 
 
+class ServerFull(Exception):
+    """Raised by SessionManager.create when every listener slot is taken."""
+
+
 class SessionManager:
     def __init__(self, engine: SA3Engine, composer: Composer, *, clip_seconds: float = 60.0,
                  first_clip_seconds: float = 30.0, ahead: int = 2, crossfade: float = 6.0,
-                 idle_timeout: float = 45.0, max_sessions: int = 4, offload: bool = False):
+                 idle_timeout: float = 45.0, max_sessions: int = 4, when_full: str = "refuse",
+                 offload: bool = False):
         self.engine = engine
         self.composer = composer
         self.clip_seconds = clip_seconds
@@ -78,6 +83,7 @@ class SessionManager:
         self.crossfade = crossfade
         self.idle_timeout = idle_timeout
         self.max_sessions = max_sessions
+        self.when_full = when_full    # "refuse" new listeners, or "replace" the least recent one
         self.offload = offload        # free Stable Audio 3 while Qwen-VL runs (small-RAM Macs)
         self.sessions: dict[str, Session] = {}
         self.lock = threading.RLock()
@@ -90,7 +96,15 @@ class SessionManager:
     def start(self) -> None:
         self.thread.start()
 
-    def create(self, memory: str, space: dict, anchors: list[dict], images: dict[str, str]) -> Session:
+    def create(self, memory: str, space: dict, anchors: list[dict], images: dict[str, str],
+               replaces: str | None = None) -> Session:
+        with self.lock:
+            # A listener who regenerates the music gives back its own slot first.
+            old = self.sessions.get(replaces or "")
+            if old is not None:
+                self._stop(old, "Sostituita dalla nuova musica")
+            if self.when_full == "refuse" and self._live_count() >= self.max_sessions:
+                raise ServerFull(self.max_sessions)
         sid = uuid.uuid4().hex[:12]
         workdir = self.root / sid
         workdir.mkdir(parents=True)
@@ -105,9 +119,12 @@ class SessionManager:
         for a in anchors:
             session.streams[a["id"]] = Stream(anchor_id=a["id"], title=a.get("title") or a["id"])
         with self.lock:
-            # Oldest sessions make room: the GPU can only serve a few listeners.
+            # The GPU can only serve a few listeners at once.
             live = sorted((s for s in self.sessions.values() if s.status not in ("stopped", "error")),
                           key=lambda s: s.last_seen)
+            if self.when_full == "refuse" and len(live) >= self.max_sessions:
+                shutil.rmtree(workdir, ignore_errors=True)    # someone else took the last slot meanwhile
+                raise ServerFull(self.max_sessions)
             while len(live) >= self.max_sessions:
                 self._stop(live.pop(0), "Sostituita da una sessione più recente")
             self.sessions[sid] = session
@@ -179,9 +196,12 @@ class SessionManager:
                     return c.path
         return None
 
-    def health(self) -> dict:
+    def _live_count(self) -> int:
         with self.lock:
-            live = sum(1 for s in self.sessions.values() if s.status not in ("stopped", "error"))
+            return sum(1 for s in self.sessions.values() if s.status not in ("stopped", "error"))
+
+    def health(self) -> dict:
+        live = self._live_count()
         return {
             "ok": self.engine.ready and not self.engine_error,
             "ready": self.engine.ready,
@@ -189,6 +209,7 @@ class SessionManager:
             "model": f"Stable Audio 3 {self.engine.dit_name} (MLX)",
             "vlm": self.composer.model_id if self.composer.available() else None,
             "sessions": live,
+            "maxSessions": self.max_sessions,
             "clipSeconds": self.clip_seconds,
             "crossfade": self.crossfade,
         }
