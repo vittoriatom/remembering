@@ -79,6 +79,7 @@ http://localhost:5173/?model=other_model.glb
 | Mouse | Look around |
 | Shift | Run |
 | Z / X | Smaller / larger dots |
+| B | Dots moving like air on or off |
 | M | Show or hide the minimap |
 | H | Show or hide the glowing sound anchors |
 | F | Fog on or off |
@@ -97,6 +98,7 @@ http://localhost:5173/?model=other_model.glb
 6. **Reading the place** (`src/snapshots.js`, `server/remembering_audio/composer.py`). The page renders the dots from the starting point and, for each anchor, in four directions, and sends these images to the server with the memory you wrote and the measured colours. On the server, Qwen2.5-VL first decides one musical identity for the whole place (genre, one mood, key, tempo), then a layer for each anchor. Your words count more than the images. The prompts for Stable Audio 3 are assembled by code from these answers, so every anchor shares the same genre, mood, key and tempo, and a prompt never mixes opposite moods such as happy and sad.
 7. **Endless music** (`server/remembering_audio/sessions.py`, `sa3_engine.py`). Stable Audio 3 (`sm-music`, about 10× faster than real time on an M2) stays loaded on the server and generates clips of one minute for each anchor, keeping two clips ready ahead of what you are hearing.
 8. **Listening** (`src/audioClient.js`). The page downloads the clips (MP3, about 1 MB per minute) and joins them with a crossfade. Each anchor plays from its place in the room through a 3D headphone panner (HRTF): as you walk towards an anchor and look at it, its music grows louder and clearer; far away it stays faint and muffled, like music from another room. If a clip is late, the current one repeats, so there is never silence.
+9. **Dots like air** (dot shader in `src/main.js`, analysis in `src/audioClient.js`). The dots behave like molecules of air. They always drift by a few millimetres, slowly and each in its own way. Each anchor's music moves the dots of its zone as a sound wave does: they sway back and forth along the direction from the anchor, more when the music is louder. A gentle compression front starts from the anchor on the hits only when the music is rhythmic (measured by the autocorrelation of the bass attacks) and has energy (the "Low/Medium/High energy" in the prompt), so ambient music barely touches them. You are a body in this air: the dots near you step aside and are dragged along as you walk. With the walls off (C) the body is as wide as a person, so walking through a wall pushes its dots out of the way and leaves a hole of your shape, which closes behind you in about a second.
 
 ## Project structure
 

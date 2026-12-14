@@ -17,6 +17,7 @@ import {
   toggleMute,
   getAnchorWeights,
   getAudioDebug,
+  getMusicPulse,
 } from './audioClient.js';
 
 // =====================================================================
@@ -67,6 +68,11 @@ const PR = renderer.getPixelRatio();
 //  EFFETTO A PALLINI
 // =====================================================================
 let dotSize = 14;
+const MAX_PULSE_ANCHORS = 8;          // il server usa al massimo 6 ancore
+const BODY_TRAIL = 16;                // posizioni del corpo ricordate: una ogni 75 ms, scia di ~1.1 s
+const BODY_R_WALKING = 0.18;          // m: con i muri attivi si sfiorano appena
+const BODY_R_GHOST = 0.38;            // m: attraversando i muri il corpo è largo come una persona
+let dotMotion = true;
 const dotMaterial = new THREE.ShaderMaterial({
   uniforms: {
     uSize:     { value: dotSize * PR },
@@ -77,17 +83,117 @@ const dotMaterial = new THREE.ShaderMaterial({
     uFogFar:   { value: 20 },
     uFogAmt:   { value: 0.85 },
     uContrast: { value: 1.25 },
+    uTime:        { value: 0 },
+    uMotion:      { value: 1 },        // 0 = pallini fermi (tasto B)
+    uAnchorCount: { value: 0 },
+    uAnchor:      { value: Array.from({ length: MAX_PULSE_ANCHORS }, () => new THREE.Vector4()) },
+    uPulse:       { value: Array.from({ length: MAX_PULSE_ANCHORS }, () => new THREE.Vector4(0, 0, 99, 0)) },
+    uFrontAge:    { value: Array.from({ length: MAX_PULSE_ANCHORS * 2 }, () => new THREE.Vector4(99, 99, 99, 99)) },
+    uFrontHit:    { value: Array.from({ length: MAX_PULSE_ANCHORS * 2 }, () => new THREE.Vector4()) },
+    uBody:        { value: Array.from({ length: BODY_TRAIL }, () => new THREE.Vector3(0, 0, 0)) },
+    uBodyY:       { value: new THREE.Vector2(0.3, 1.75) },
+    uBodyR:       { value: 0.18 },
+    uCam:         { value: new THREE.Vector3(0, -1000, 0) },
+    uCamVel:      { value: new THREE.Vector3() },
   },
   vertexColors: true,
   vertexShader: `
+    #define MAX_ANCHORS ${MAX_PULSE_ANCHORS}
     uniform float uSize;
     uniform float uMinSize;
     uniform float uMaxSize;
+    uniform float uTime;
+    uniform float uMotion;
+    uniform int uAnchorCount;
+    uniform vec4 uAnchor[MAX_ANCHORS];   // x, y, z, raggio della zona
+    uniform vec4 uPulse[MAX_ANCHORS];    // volume 0..1, colpo pesato per ritmicità, s dall'ultimo colpo, ritmicità
+    uniform vec4 uFrontAge[MAX_ANCHORS * 2]; // età (s) degli ultimi 8 fronti d'onda (2 vec4 per ancora)
+    uniform vec4 uFrontHit[MAX_ANCHORS * 2]; // e la loro forza
+    uniform vec3 uCam;                   // posizione del visitatore
+    uniform vec3 uCamVel;                // sua velocità (m/s, smussata)
+    #define BODY_TRAIL ${BODY_TRAIL}
+    uniform vec3 uBody[BODY_TRAIL];      // corpo del visitatore ora e poco fa: x, z, forza (la scia si richiude)
+    uniform vec2 uBodyY;                 // il corpo va dal ginocchio alla testa
+    uniform float uBodyR;                // raggio del corpo (più largo quando si attraversano i muri)
     varying vec3 vColor;
     varying float vDepth;
     varying float vShade;
+
+    float hash(vec3 p) {
+      return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    }
+
+    // I pallini come molecole d'aria: un moto minimo continuo, il suono delle
+    // ancore che li spinge avanti e indietro, il visitatore che sposta l'aria.
     void main() {
-      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vec3 p = position;
+      if (uMotion > 0.0) {
+        float h = hash(position);
+        vec3 ph = vec3(h, fract(h * 7.13), fract(h * 3.71)) * 6.2832;
+        vec3 fr = 0.25 + vec3(fract(h * 1.7), fract(h * 5.3), fract(h * 9.1)) * 0.6;
+        // 1. Agitazione termica: pochi millimetri, lenta, diversa per ogni pallino.
+        vec3 jitter = sin(uTime * fr + ph) + 0.5 * sin(uTime * fr.yzx * 2.3 + ph.zxy);
+        float agitation = 1.0;
+        vec3 disp = vec3(0.0);
+
+        // 2. Il suono: onda longitudinale che parte da ogni ancora.
+        for (int i = 0; i < MAX_ANCHORS; i++) {
+          if (i >= uAnchorCount) break;
+          vec4 a = uAnchor[i];
+          vec4 pu = uPulse[i];
+          vec2 d2 = position.xz - a.xz;
+          float dist = length(d2);
+          float zone = 1.0 - smoothstep(a.w * 0.2, a.w, dist);
+          if (zone <= 0.0) continue;
+          vec3 dir = vec3(d2 / max(dist, 0.05), 0.0);
+          float lv = pu.x * pu.x * zone;              // volume (quadratico: i passaggi forti contano di più)
+          // Compressioni e rarefazioni che viaggiano verso fuori (lunghezza d'onda 1.4 m, 0.9 m/s).
+          float phase = 6.2832 * (dist / 1.4 - uTime * 0.65) + h * 0.8;
+          disp += dir * sin(phase) * lv * 0.03;
+          agitation += lv * 2.4;                       // la musica scalda l'aria: più agitazione
+          // Colpi: fronti di compressione (solo se la musica è ritmica: la forza è già pesata).
+          // Ogni fronte viaggia a 2.8 m/s e si spegne da solo: uno nuovo non cancella i precedenti.
+          float frontSum = 0.0;
+          for (int j = 0; j < 2; j++) {
+            vec4 fa = uFrontAge[i * 2 + j];
+            vec4 fd = (dist - fa * 2.8) / 0.5;    // niente pow() su valori negativi: in GLSL dà NaN
+            vec4 fronts = exp(-fd * fd) * exp(-fa * 1.4) * uFrontHit[i * 2 + j];
+            frontSum += fronts.x + fronts.y + fronts.z + fronts.w;
+          }
+          disp += dir * frontSum * zone * 0.035;
+        }
+        disp += jitter * 0.0025 * agitation;
+
+        // 3. Il visitatore è un corpo: sposta l'aria e i pallini che incontra.
+        //    Dentro il corpo i pallini vengono spinti fino al suo bordo (attraversando un muro
+        //    si apre un buco); vicino si scostano appena. Le posizioni di poco fa fanno da scia
+        //    che si richiude. Si prende la spinta più forte, non la somma.
+        float below = uBodyY.x - position.y;
+        float above = position.y - uBodyY.y;
+        float vy = 1.0 - smoothstep(0.0, 0.3, max(below, above));
+        if (vy > 0.0) {
+          vec2 push = vec2(0.0);
+          float speed = length(uCamVel);
+          for (int k = 0; k < BODY_TRAIL; k++) {
+            vec3 b = uBody[k];
+            if (b.z <= 0.002) continue;
+            vec2 d = position.xz - b.xy;
+            float r = length(d);
+            vec2 dir2 = r > 0.001 ? d / r : normalize(vec2(h - 0.5, fract(h * 3.3) - 0.5) + 0.001);
+            float hard = max(0.0, uBodyR + 0.04 - r);                        // fuori dal corpo
+            float soft = (1.0 - smoothstep(uBodyR, uBodyR + 0.6, r)) * (0.02 + 0.015 * min(speed, 4.0));
+            vec2 pk = dir2 * (hard + soft) * b.z;
+            if (dot(pk, pk) > dot(push, push)) push = pk;
+          }
+          disp.xz += push * vy;
+        }
+        // L'aria trascinata nella direzione in cui cammini.
+        vec3 toP = position - uCam;
+        float near = 1.0 - smoothstep(0.25, 1.8, length(toP));
+        disp += uCamVel * near * 0.008;
+        p += disp * uMotion;
+      }
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
       vec3 n = normalize(normalMatrix * normal);
       float facing = abs(dot(n, normalize(-mv.xyz)));
       vShade = 0.55 + 0.45 * facing;
@@ -602,6 +708,10 @@ addEventListener('keydown', e => {
     collisions = !collisions;
     debug.textContent = collisions ? 'Muri attivi' : 'Muri disattivati (puoi attraversare tutto)';
   }
+  if (e.code === 'KeyB') {
+    dotMotion = !dotMotion;
+    debug.textContent = dotMotion ? 'Pallini come aria: attivi' : 'Pallini fermi';
+  }
   if (e.code === 'KeyV') {
     const isMuted = toggleMute();
     debug.textContent = isMuted ? 'Audio spento' : 'Audio acceso';
@@ -718,6 +828,80 @@ function updateMusic(dt) {
   });
 }
 
+// Il corpo del visitatore: la posizione attuale più una scia di quelle di poco fa,
+// che perde forza col tempo (il buco nel muro si richiude in circa un secondo).
+const bodyTrail = [];                 // { x, z, age }, la più recente per prima
+let bodyClock = 0;
+function updateBody(dt, u) {
+  const p = camera.position;
+  for (const t of bodyTrail) t.age += dt;
+  bodyClock += dt;
+  const last = bodyTrail[0];
+  if (last && Math.hypot(last.x - p.x, last.z - p.z) > 5) bodyTrail.length = 0;   // salto: nuova scena
+  if (bodyClock >= 0.075 || !bodyTrail.length) {
+    bodyClock = 0;
+    bodyTrail.unshift({ x: p.x, z: p.z, age: 0 });
+    if (bodyTrail.length > BODY_TRAIL - 1) bodyTrail.length = BODY_TRAIL - 1;
+  }
+  u.uBody.value[0].set(p.x, p.z, 1);                    // dove sei adesso
+  for (let k = 1; k < BODY_TRAIL; k++) {
+    const t = bodyTrail[k - 1];
+    if (t) u.uBody.value[k].set(t.x, t.z, Math.exp(-t.age / 0.3));
+    else u.uBody.value[k].set(0, 0, 0);
+  }
+  const floor = world?.floorY ?? (eyeY - EYE_HEIGHT);
+  u.uBodyY.value.set(floor + 0.3, eyeY + 0.15);           // dal ginocchio alla testa: il pavimento resta intatto
+  const targetR = collisions ? BODY_R_WALKING : BODY_R_GHOST;
+  u.uBodyR.value += (targetR - u.uBodyR.value) * (1 - Math.exp(-dt / 0.25));
+}
+
+// I pallini come aria: le ancore li muovono col suono, il visitatore camminando.
+const prevCam = new THREE.Vector3();
+const camVel = new THREE.Vector3();
+const camVelRaw = new THREE.Vector3();
+const smoothPulse = [];                 // volume smussato per ancora: niente scatti
+function updateDotPulse(dt) {
+  const u = dotMaterial.uniforms;
+  u.uTime.value = elapsed;
+  const target = dotMotion ? 1 : 0;
+  u.uMotion.value += (target - u.uMotion.value) * 0.08;
+
+  if (dt > 0) {
+    camVelRaw.subVectors(camera.position, prevCam).divideScalar(dt);
+    if (camVelRaw.lengthSq() > 100) camVelRaw.set(0, 0, 0);   // salti (nuova scena) non sono vento
+    camVel.lerp(camVelRaw, 1 - Math.exp(-dt / 0.35));
+  }
+  prevCam.copy(camera.position);
+  u.uCam.value.copy(camera.position);
+  u.uCamVel.value.copy(camVel);
+  updateBody(dt, u);
+
+  const pulse = getMusicPulse();
+  const n = Math.min(pulse.length, MAX_PULSE_ANCHORS);
+  u.uAnchorCount.value = n;
+  const k = 1 - Math.exp(-dt / 0.3);
+  for (let i = 0; i < n; i++) {
+    const a = pulse[i];
+    const prev = Number.isFinite(smoothPulse[i]) ? smoothPulse[i] : 0;
+    smoothPulse[i] = prev + ((Number.isFinite(a.level) ? a.level : 0) - prev) * k;
+    // Energia della musica (dal prompt): ambient = onda lieve e quasi nessun colpo.
+    const e = a.energy ?? 0.7;
+    u.uAnchor.value[i].set(a.pos[0], a.pos[1], a.pos[2], a.radius);
+    const hit = Number.isFinite(a.hit) ? a.hit : 0;
+    const rhythm = Number.isFinite(a.rhythm) ? a.rhythm : 0;
+    // Un solo NaN qui sposterebbe all'infinito tutti i pallini della zona: valori sempre finiti.
+    u.uPulse.value[i].set(smoothPulse[i] * (0.4 + 0.6 * e), hit * e * e, Math.min(a.age, 99) || 0, rhythm);
+    const fr = a.fronts || [];
+    const fin = (v, d) => (Number.isFinite(v) ? v : d);
+    for (let j = 0; j < 2; j++) {
+      const f = k4 => fr[j * 4 + k4];
+      u.uFrontAge.value[i * 2 + j].set(fin(f(0)?.age, 99), fin(f(1)?.age, 99), fin(f(2)?.age, 99), fin(f(3)?.age, 99));
+      u.uFrontHit.value[i * 2 + j].set(fin(f(0)?.hit, 0), fin(f(1)?.hit, 0), fin(f(2)?.hit, 0), fin(f(3)?.hit, 0))
+        .multiplyScalar(e * e);
+    }
+  }
+}
+
 // =====================================================================
 //  LOOP
 // =====================================================================
@@ -733,6 +917,7 @@ function animate() {
     camera.position.y = eyeY;
   }
   updateMusic(dt);
+  updateDotPulse(dt);
   updateAnchorMarkers(elapsed);
   drawMinimap();
   renderer.render(scene, camera);
@@ -740,7 +925,7 @@ function animate() {
 animate();
 loadScene();
 
-window.remembering = { audio: getAudioDebug };   // debug da console
+window.remembering = { audio: getAudioDebug, pulse: getMusicPulse };   // debug da console
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

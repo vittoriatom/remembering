@@ -37,6 +37,7 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
   const u = material.uniforms;
   const saved = {
     size: u.uSize.value, min: u.uMinSize.value, max: u.uMaxSize.value, fog: u.uFogAmt.value,
+    motion: u.uMotion?.value ?? 0,
   };
   const visible = hide.map(o => o.visible);
   const prevTarget = renderer.getRenderTarget();
@@ -53,6 +54,7 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
   const tileRT = new THREE.WebGLRenderTarget(TILE, TILE, { samples: 4 });
   try {
     hide.forEach(o => { o.visible = false; });
+    if (u.uMotion) u.uMotion.value = 0;           // pallini fermi nelle foto per il server
     u.uFogAmt.value = Math.min(saved.fog, 0.5);   // meno nebbia: il modello deve vedere i colori
 
     // Vista d'insieme: dal punto di partenza, nella direzione della vista più lunga
@@ -92,6 +94,7 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
     u.uMinSize.value = saved.min;
     u.uMaxSize.value = saved.max;
     u.uFogAmt.value = saved.fog;
+    if (u.uMotion) u.uMotion.value = saved.motion;
     hide.forEach((o, i) => { o.visible = visible[i]; });
   }
   return out;
