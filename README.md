@@ -55,6 +55,9 @@ Useful server options (`./server/run.sh --help` for all of them):
 | `--dit medium` | Larger Stable Audio 3 model: richer, about 5× slower |
 | `--no-vlm` | Skip Qwen2.5-VL: prompts from the colours of the place only |
 | `--port 8787` | Port of the server |
+| `--public` | Also reachable from the internet via a Cloudflare Tunnel (needs `cloudflared`); prints a public link with a random access code |
+| `--access-code CODE` | Code needed to make music (`off` to disable); also on the local network |
+| `--max-sessions 4` | Listeners served at the same time; `--when-full replace` lets a new one take the place of the least recent |
 
 Already have a Python environment with MLX? Use it with `PYTHON=/path/to/python ./server/run.sh`.
 
@@ -130,6 +133,8 @@ remembering/
 | `POST /api/sessions/{id}/poll` | Heartbeat from the page; returns the clips ready for each anchor |
 | `GET /api/sessions/{id}/clips/{anchor}/{n}` | One clip |
 | `POST /api/sessions/{id}/stop` | Stop generating |
+
+With an access code (`--public` or `--access-code`), every call except `/api/health` needs it in the `X-Access-Code` header or as `?code=`; without it the server answers 401. When all listener slots are taken, `POST /api/sessions` answers 503.
 
 A session stops by itself when its page stops polling for 45 seconds.
 

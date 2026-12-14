@@ -18,6 +18,28 @@ const SERVER = (params.get('server') || import.meta.env?.VITE_AUDIO_SERVER_URL |
 const api = path => `${SERVER}${path}`;
 export const serverLabel = SERVER || location.origin;
 
+// Codice d'accesso (server avviato con --public o --access-code): arriva nel link
+// come ?code=..., oppure lo scrive il visitatore. Il browser lo ricorda e lo
+// toglie dalla barra degli indirizzi.
+const CODE_KEY = 'remembering.accessCode';
+let accessCode = '';
+try { accessCode = localStorage.getItem(CODE_KEY) || ''; } catch { /* storage bloccato */ }
+if (params.has('code')) {
+  setAccessCode(params.get('code'));
+  params.delete('code');
+  const query = params.toString();
+  history.replaceState(null, '', location.pathname + (query ? `?${query}` : '') + location.hash);
+}
+
+export function setAccessCode(code) {
+  accessCode = (code || '').trim();
+  try {
+    if (accessCode) localStorage.setItem(CODE_KEY, accessCode);
+    else localStorage.removeItem(CODE_KEY);
+  } catch { /* storage bloccato */ }
+}
+const codeHeaders = () => (accessCode ? { 'X-Access-Code': accessCode } : {});
+
 const POLL_MS = 1500;
 const SCHED_MS = 250;
 const LOOKAHEAD = 2.0;          // s: quando programmare la clip successiva
@@ -46,7 +68,7 @@ async function fetchJSON(path, options = {}, timeoutMs = 15000) {
     const res = await fetch(api(path), {
       ...options,
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      headers: { 'Content-Type': 'application/json', ...codeHeaders(), ...(options.headers || {}) },
     });
     if (!res.ok) {
       let detail = '';
@@ -74,7 +96,8 @@ export async function checkServer() {
 
 function stopRemote(id) {
   if (!id) return;
-  const url = api(`/api/sessions/${id}/stop`);
+  // sendBeacon non può aggiungere header: il codice va nell'indirizzo.
+  const url = api(`/api/sessions/${id}/stop`) + (accessCode ? `?code=${encodeURIComponent(accessCode)}` : '');
   try {
     if (navigator.sendBeacon && navigator.sendBeacon(url, '')) return;
   } catch { /* ignore */ }
@@ -190,7 +213,7 @@ const DECODE_AHEAD = 12;        // s prima del crossfade
 async function fetchClip(clip, sessionId) {
   clip.loading = true;
   try {
-    const res = await fetch(api(clip.url), { cache: 'no-store' });
+    const res = await fetch(api(clip.url), { cache: 'no-store', headers: codeHeaders() });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = await res.arrayBuffer();
     if (session?.id === sessionId) clip.bytes = bytes;
@@ -348,9 +371,11 @@ async function poll() {
   } catch (err) {
     if (session?.id !== id) return;
     session.failures = (session.failures || 0) + 1;
-    if (err.status === 404) {
+    if (err.status === 404 || err.status === 401) {
       stopPolling();
-      session.onState?.({ id, status: 'lost', message: 'Sessione scaduta sul server: rigenera la musica' });
+      session.onState?.({ id, status: 'lost', message: err.status === 401
+        ? "Codice d'accesso non più valido: inseriscilo di nuovo"
+        : 'Sessione scaduta sul server: rigenera la musica' });
     } else if (session.failures >= 2) {
       session.onState?.({ ...(session.lastState || {}), id, status: 'offline', message: 'Server audio non raggiungibile' });
     }
@@ -375,6 +400,7 @@ export async function startSession({ memoryText, spaceFeatures, anchors, images,
       spaceFeatures,
       anchors: anchors.map(a => ({ id: a.id, title: a.title, features: a.features })),
       images,
+      replaces: session?.id || null,   // libera subito il posto della musica precedente
     }),
   }, 30000);
 

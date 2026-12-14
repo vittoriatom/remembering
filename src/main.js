@@ -8,6 +8,7 @@ import { captureViews } from './snapshots.js';
 import {
   checkServer,
   serverLabel,
+  setAccessCode,
   unlockAudio,
   startSession,
   hasSession,
@@ -560,6 +561,10 @@ const ui = initUI({
     }
     if (ui.isDirty() || !hasSession()) await generateMusic();
   },
+  onAccessCode(code) {
+    setAccessCode(code);
+    refreshServerStatus();
+  },
 });
 maxPoints = ui.getMaxPoints();
 
@@ -569,7 +574,8 @@ async function refreshServerStatus() {
   const health = await checkServer();
   ui.setServerStatus(health, serverLabel);
   clearTimeout(serverTimer);
-  if (!health.ok) serverTimer = setTimeout(refreshServerStatus, 5000);
+  // Riprova finché il server non è pronto (non se aspetta solo il codice).
+  if (!health.ok && !(health.needsCode && !health.codeOk)) serverTimer = setTimeout(refreshServerStatus, 5000);
 }
 refreshServerStatus();
 
@@ -645,6 +651,7 @@ function onMusicState(state, gen) {
   if (state.streams) musicState = state;
   ui.setMusicState(state);
   ui.setGenerating(state.status === 'queued' || state.status === 'composing');
+  if (state.status === 'lost') { ui.markDirty(); refreshServerStatus(); }
   const streams = state.streams || [];
   const waiting = streams.length && streams.some(s => !s.clips?.length);
   const busy = ['queued', 'composing', 'error', 'lost', 'offline'].includes(state.status)

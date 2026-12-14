@@ -26,12 +26,14 @@
     .field label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; opacity: .68; }
     .row { display: flex; gap: 8px; align-items: center; }
     #setup-panel select,
+    #setup-panel input[type="text"],
     #setup-panel textarea { flex: 1; background: rgba(255,255,255,.07); color: #fff;
                             border: 1px solid rgba(255,255,255,.18); border-radius: 6px;
                             padding: 8px 10px; font-size: 13px; font-family: inherit; outline: none; }
     #setup-panel textarea { resize: vertical; min-height: 60px; max-height: 130px; line-height: 1.45; }
     #setup-panel textarea::placeholder { color: rgba(255,255,255,.38); }
     #setup-panel textarea:focus,
+    #setup-panel input[type="text"]:focus,
     #setup-panel select:focus { border-color: rgba(255, 214, 140, .55); }
     #setup-panel select option { background: #14141d; color: #fff; }
     #anchors-list { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -63,6 +65,9 @@
     #load-status { font: 11px monospace; opacity: .65; text-align: center; min-height: 14px; }
     #server-status { font: 11px monospace; opacity: .7; text-align: center; min-height: 14px; }
     #server-status.ok { color: rgba(190, 240, 200, .9); }
+    #code-row[hidden] { display: none; }
+    #code-btn { padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,.28);
+                background: rgba(255,255,255,.1); color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
     #server-status.bad { color: rgba(255, 170, 150, .95); }
     .hint { font-size: 11px; opacity: .55; }
     #audio-hud { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: none;
@@ -116,6 +121,10 @@
       <div id="mood-status"></div>
       <div id="load-status">Preparazione...</div>
       <div id="server-status">Cerco il server audio...</div>
+      <div id="code-row" class="row" hidden>
+        <input id="code-input" type="text" autocomplete="off" spellcheck="false" placeholder="Codice d'accesso">
+        <button id="code-btn" type="button">Usa codice</button>
+      </div>
     </div>
 
     <p>WASD per muoverti · mouse per guardare · Maiusc per correre</p>

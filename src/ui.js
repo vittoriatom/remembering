@@ -27,6 +27,7 @@ export function initUI({
   onChangeQuality,
   onRegenerate,
   onEnter,
+  onAccessCode,
 }) {
   const intro = document.getElementById('intro');
   const panel = document.getElementById('setup-panel');
@@ -41,6 +42,9 @@ export function initUI({
   const moodStatusEl = document.getElementById('mood-status');
   const statusEl = document.getElementById('load-status');
   const serverEl = document.getElementById('server-status');
+  const codeRow = document.getElementById('code-row');
+  const codeInput = document.getElementById('code-input');
+  const codeBtn = document.getElementById('code-btn');
 
   let activeObjectUrl = null;
   let ready = false;
@@ -105,6 +109,16 @@ export function initUI({
   });
 
   memoryInput?.addEventListener('input', () => { dirty = true; });
+
+  const submitCode = e => {
+    e.stopPropagation();
+    e.preventDefault();
+    const code = codeInput?.value.trim();
+    if (code) onAccessCode?.(code);
+  };
+  codeBtn?.addEventListener('click', submitCode);
+  codeInput?.addEventListener('keydown', e => { if (e.key === 'Enter') submitCode(e); });
+  codeRow?.addEventListener('click', e => e.stopPropagation());
 
   regenBtn?.addEventListener('click', e => {
     e.stopPropagation();
@@ -184,7 +198,14 @@ export function initUI({
     },
     setServerStatus(health, label) {
       if (!serverEl) return;
-      if (!health || health.unreachable) {
+      const needCode = !!(health?.needsCode && !health.codeOk);
+      if (codeRow) codeRow.hidden = !needCode;
+      if (needCode) {
+        serverEl.textContent = codeInput?.value
+          ? "Codice d'accesso sbagliato: riprova"
+          : "Serve il codice d'accesso per ascoltare la musica";
+        serverEl.className = 'bad';
+      } else if (!health || health.unreachable) {
         serverEl.textContent = `Server audio non raggiungibile su ${label}: avvialo con ./server/run.sh`;
         serverEl.className = 'bad';
       } else if (!health.ready) {
