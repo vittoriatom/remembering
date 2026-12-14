@@ -22,7 +22,7 @@ import {
 //  oppure aprire la pagina con  ?model=nomefile.glb .
 //  Tutto il resto (pavimento, scala, partenza, mappa, musica) è automatico.
 // =====================================================================
-const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render.glb';
+const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render_gtahouse.glb';
 const MIN_POINTS = 350000;        // soglia minima di punti per modelli piccoli
 const POINTS_PER_M2 = 2500;       // densità desiderata: i modelli piccoli usano meno punti
 const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
@@ -119,6 +119,8 @@ function disposeCloud() {
   currentCloudPoints.geometry.dispose();
   currentCloudPoints = null;
 }
+
+// Le ancore non si disegnano nello spazio 3D: si vedono solo sulla minimappa.
 
 function addCloud(geometry) {
   disposeCloud();
