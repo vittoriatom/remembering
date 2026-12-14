@@ -23,8 +23,9 @@ import {
 //  Tutto il resto (pavimento, scala, partenza, mappa, musica) è automatico.
 // =====================================================================
 const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render_gtahouse.glb';
-const MIN_POINTS = 350000;        // soglia minima di punti per modelli piccoli
-const POINTS_PER_M2 = 2500;       // densità desiderata: i modelli piccoli usano meno punti
+const MIN_POINTS = 600000;        // minimo di punti, anche per modelli piccoli
+const MAX_POINTS = 3000000;       // massimo di punti (abbassalo, es. 1500000, se il computer è lento)
+const POINTS_PER_M2 = 2500;       // densità: il numero di punti segue la superficie del modello
 const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
 const MODEL_CREDIT = '';          // es. 'Modello 3D: Nome Autore · CC BY 4.0' (appare in basso a sinistra)
 const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in punti
@@ -45,7 +46,6 @@ let currentCloudPoints = null;
 let loadGeneration = 0;
 let profileGeneration = 0;
 let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
-let maxPoints = 1000000;
 
 // =====================================================================
 //  SCENA
@@ -186,7 +186,7 @@ function meshArea(mesh) {
   return area;
 }
 
-async function meshToPoints(root, pointBudget, onProgress, isCancelled) {
+async function meshToPoints(root, onProgress, isCancelled) {
   const meshes = [];
   root.updateMatrixWorld(true);
   root.traverse(o => {
@@ -199,10 +199,10 @@ async function meshToPoints(root, pointBudget, onProgress, isCancelled) {
   if (!meshes.length) throw new Error('nessuna mesh nel file');
   const areas = meshes.map(meshArea);
   const totalArea = areas.reduce((s, x) => s + x, 0);
-  const minPts = Math.min(MIN_POINTS, pointBudget);
+  // numero di punti calcolato dalla superficie del modello, tra MIN_POINTS e MAX_POINTS
   const TOTAL = totalArea > 1e-6
-    ? Math.round(Math.min(pointBudget, Math.max(minPts, totalArea * POINTS_PER_M2)))
-    : pointBudget;
+    ? Math.round(Math.min(MAX_POINTS, Math.max(MIN_POINTS, totalArea * POINTS_PER_M2)))
+    : MIN_POINTS;
   const counts = totalArea > 1e-6
     ? areas.map(a => Math.round(TOTAL * a / totalArea))
     : meshes.map(() => Math.max(1, Math.round(TOTAL / meshes.length)));
@@ -324,7 +324,6 @@ async function loadScene(source = currentSource) {
     gltf.scene.updateMatrixWorld(true);
     cloud = await meshToPoints(
       gltf.scene,
-      maxPoints,
       f => setStatus(`Preparo i punti... ${Math.round(f * 100)}%`),
       isCancelled,
     );
@@ -511,13 +510,8 @@ const clearKeys = () => { for (const k of Object.keys(keys)) keys[k] = false; };
 
 const ui = initUI({
   initialModel: INITIAL_MODEL,
-  initialQuality: 'medium',
   onSelectModel(source) {
     loadScene(source);
-  },
-  onChangeQuality(newMaxPoints) {
-    maxPoints = newMaxPoints;
-    loadScene(currentSource);
   },
   async onRegenerate() {
     if (!modelLoaded || !world) return;
@@ -539,7 +533,6 @@ const ui = initUI({
     }
   },
 });
-maxPoints = ui.getMaxPoints();
 
 controls.addEventListener('lock', () => ui.setVisible(false));
 controls.addEventListener('unlock', () => { clearKeys(); ui.setVisible(true); });

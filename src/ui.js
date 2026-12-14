@@ -1,5 +1,5 @@
 // =====================================================================
-//  INTERFACCIA OVERLAY (selezione modello .glb, qualità punti, stato)
+//  INTERFACCIA OVERLAY (selezione modello .glb, stato)
 // =====================================================================
 
 export const PRESET_MODELS = [
@@ -7,12 +7,6 @@ export const PRESET_MODELS = [
   { id: 'render_25.1.3.glb',   label: 'Render 25.1.3 (render_25.1.3.glb)' },
   { id: 'render_museo.glb',    label: 'Museo (render_museo.glb)' },
 ];
-
-export const QUALITY_PRESETS = {
-  low:    { label: 'Bassa (600k punti)', maxPoints: 600000 },
-  medium: { label: 'Media (1M punti)',   maxPoints: 1000000 },
-  high:   { label: 'Alta (2M punti)',    maxPoints: 2000000 },
-};
 
 export function isTypingInInput(event) {
   const el = event?.target;
@@ -22,9 +16,7 @@ export function isTypingInInput(event) {
 
 export function initUI({
   initialModel = 'render_gtahouse.glb',
-  initialQuality = 'medium',
   onSelectModel,
-  onChangeQuality,
   onRegenerate,
   onEnter,
 }) {
@@ -33,7 +25,6 @@ export function initUI({
   const modelSelect = document.getElementById('model-select');
   const fileInput = document.getElementById('glb-file');
   const fileNameLabel = document.getElementById('file-name');
-  const qualitySelect = document.getElementById('quality-select');
   const memoryInput = document.getElementById('memory-input');
   const anchorsList = document.getElementById('anchors-list');
   const regenBtn = document.getElementById('regen-btn');
@@ -60,16 +51,6 @@ export function initUI({
     modelSelect.appendChild(customOpt);
   }
   modelSelect.value = initialModel;
-
-  // Popola i preset qualità
-  qualitySelect.innerHTML = '';
-  for (const [key, q] of Object.entries(QUALITY_PRESETS)) {
-    const opt = document.createElement('option');
-    opt.value = key;
-    opt.textContent = q.label;
-    qualitySelect.appendChild(opt);
-  }
-  qualitySelect.value = QUALITY_PRESETS[initialQuality] ? initialQuality : 'medium';
 
   function revokeActiveObjectUrl() {
     if (activeObjectUrl) {
@@ -98,11 +79,6 @@ export function initUI({
     onSelectModel({ url: activeObjectUrl, name: file.name, isBlob: true });
   });
 
-  qualitySelect.addEventListener('change', () => {
-    const preset = QUALITY_PRESETS[qualitySelect.value] || QUALITY_PRESETS.medium;
-    onChangeQuality(preset.maxPoints);
-  });
-
   memoryInput?.addEventListener('input', () => { dirty = true; });
 
   regenBtn?.addEventListener('click', e => {
@@ -126,9 +102,6 @@ export function initUI({
   window.addEventListener('beforeunload', revokeActiveObjectUrl);
 
   return {
-    getMaxPoints() {
-      return (QUALITY_PRESETS[qualitySelect.value] || QUALITY_PRESETS.medium).maxPoints;
-    },
     getMemoryText() {
       return (memoryInput?.value || '').trim();
     },
