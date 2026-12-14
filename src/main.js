@@ -65,11 +65,29 @@ const PR = renderer.getPixelRatio();
 // =====================================================================
 //  EFFETTO A PALLINI
 // =====================================================================
-let dotSize = 14;
+// La grandezza dei pallini si calcola da sola: segue la distanza media tra i punti
+// del modello (più punti per m² = pallini più piccoli) e l'altezza della finestra.
+// dotScale = diametro del pallino diviso la distanza tra i punti.
+// I punti sono sparsi a caso, quindi una parte di sfondo resta sempre visibile:
+//   0.9 (minimo)  ~ metà superficie vuota, effetto "polvere"
+//   1.3 (default) ~ un quarto vuoto, pallini ben leggibili
+//   2.1 (massimo) quasi pieno, effetto "pittura" senza diventare macchie
+// Z / X lo cambiano, ma sempre dentro [DOT_SCALE_MIN, DOT_SCALE_MAX].
+const DOT_SCALE_DEFAULT = 1.3;
+const DOT_SCALE_MIN = 0.9;
+const DOT_SCALE_MAX = 2.1;
+const DOT_SCALE_STEP = 1.1;       // ogni pressione di Z / X cambia la grandezza del 10%
+const DOT_NEAR = 0.6;             // fino a questa distanza (m) le superfici restano piene
+const DOT_MIN_PX = 1.6;           // i pallini lontani non scendono sotto questa misura (px)
+const DOT_MAX_VIEW = 0.05;        // e i vicini non superano questa frazione dell'altezza dello schermo
+let dotScale = DOT_SCALE_DEFAULT;
+let pointSpacing = 0.02;          // distanza media tra i punti (m), si aggiorna a ogni modello
+const gpuMaxPoint = renderer.getContext().getParameter(renderer.getContext().ALIASED_POINT_SIZE_RANGE)[1] || 64;
+
 const dotMaterial = new THREE.ShaderMaterial({
   uniforms: {
-    uSize:     { value: dotSize * PR },
-    uMinSize:  { value: 1.6 * PR },
+    uSize:     { value: 14 * PR },
+    uMinSize:  { value: DOT_MIN_PX * PR },
     uMaxSize:  { value: 14 * PR },
     uBg:       { value: new THREE.Color(BG) },
     uFogNear:  { value: 4 },
@@ -115,6 +133,18 @@ const dotMaterial = new THREE.ShaderMaterial({
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }`,
 });
+
+// Ricalcola la grandezza dei pallini (dopo ogni modello, ogni Z / X e ogni ridimensionamento)
+function updateDotSize() {
+  const hPx = renderer.domElement.height;                                  // pixel reali
+  const focalPx = hPx / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  const worldDiameter = dotScale * pointSpacing;                            // metri
+  const u = dotMaterial.uniforms;
+  u.uSize.value = worldDiameter * focalPx;                                  // px a 1 metro di distanza
+  const minPx = DOT_MIN_PX * PR;
+  u.uMinSize.value = minPx;
+  u.uMaxSize.value = Math.max(minPx, Math.min(u.uSize.value / DOT_NEAR, hPx * DOT_MAX_VIEW, gpuMaxPoint));
+}
 
 function disposeCloud() {
   if (!currentCloudPoints) return;
@@ -260,6 +290,7 @@ async function meshToPoints(root, onProgress, isCancelled) {
     col: k === total ? col : col.subarray(0, k * 3),
     nor: k === total ? nor : nor.subarray(0, k * 3),
     count: k,
+    area: totalArea,
   };
 }
 
@@ -277,7 +308,7 @@ function makeDemoCloud() {
     const l = 0.3 + Math.random() * 0.25;
     pos.set([x, y, z], i * 3); nor.set([nx, ny, nz], i * 3); col.set([l, l * 0.95, l * 0.9], i * 3);
   }
-  return { pos, col, nor, count: N };
+  return { pos, col, nor, count: N, area: 2 * (W * H + D * H + W * D) };
 }
 
 function loadGLB(url, onProgress) {
@@ -341,6 +372,12 @@ async function loadScene(source = currentSource) {
   await nextFrame();
   if (isCancelled()) { disposeGltfScene(gltfRoot); return; }
   world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
+
+  // distanza media tra i punti (in metri, dopo l'eventuale cambio di scala dell'analisi)
+  pointSpacing = cloud.area > 0 && cloud.count > 0
+    ? Math.sqrt(cloud.area / cloud.count) * world.scale
+    : 0.02;
+  updateDotSize();
 
   // COSA sono gli oggetti: la rete dà un nome a quelli che riconosce e le ancore si scelgono di nuovo
   if (gltfRoot && DETECT_OBJECTS) {
@@ -563,9 +600,11 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyM') minimap.style.display = minimap.style.display === 'none' ? 'block' : 'none';
   if (e.code === 'KeyF') dotMaterial.uniforms.uFogAmt.value = dotMaterial.uniforms.uFogAmt.value > 0 ? 0 : 0.85;
   if (e.code === 'KeyZ' || e.code === 'KeyX') {
-    dotSize = e.code === 'KeyZ' ? Math.max(4, dotSize - 2) : Math.min(60, dotSize + 2);
-    dotMaterial.uniforms.uSize.value = dotSize * PR;
-    debug.textContent = 'Pallini: ' + dotSize;
+    const f = e.code === 'KeyZ' ? 1 / DOT_SCALE_STEP : DOT_SCALE_STEP;
+    dotScale = THREE.MathUtils.clamp(dotScale * f, DOT_SCALE_MIN, DOT_SCALE_MAX);
+    updateDotSize();
+    const pct = Math.round((Math.log(dotScale / DOT_SCALE_MIN) / Math.log(DOT_SCALE_MAX / DOT_SCALE_MIN)) * 100);
+    debug.textContent = `Pallini: ${pct}%`;
   }
 });
 addEventListener('keyup', e => (keys[e.code] = false));
@@ -672,4 +711,5 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  updateDotSize();
 });
