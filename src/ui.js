@@ -1,8 +1,10 @@
 // =====================================================================
-//  INTERFACCIA OVERLAY (selezione modello .glb, stato)
+//  INTERFACCIA OVERLAY (selezione modello .glb, qualità punti, stato)
 // =====================================================================
 
-import MODEL_FILES from 'virtual:models';   // tutti i .glb in public/ (vedi vite.config.js)
+// Tutti i .glb in public/: Vite li elenca da solo (e aggiorna l'elenco se ne aggiungi o togli uno)
+const MODEL_FILES = Object.keys(import.meta.glob('/public/*.glb', { query: '?url', import: 'default' }))
+  .map(path => path.split('/').pop());
 
 const DEFAULT_MODEL = 'render_gtahouse.glb';
 
