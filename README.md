@@ -85,7 +85,7 @@ remembering/
 ├─ index.html        page, start screen, minimap
 ├─ package.json      dependencies (three, tone, vite)
 ├─ public/
-│  └─ render_gtahouse.glb   default 3D model to explore
+│  └─ render.glb     3D model to explore
 └─ src/
    ├─ main.js        points, shader, controls, minimap, music
    └─ analyze.js     automatic analysis of the model
