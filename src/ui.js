@@ -3,9 +3,9 @@
 // =====================================================================
 
 export const PRESET_MODELS = [
-  { id: 'render.glb',        label: 'Spazio predefinito (render.glb)' },
-  { id: 'render_25.1.3.glb', label: 'Render 25.1.3 (render_25.1.3.glb)' },
-  { id: 'render_museo.glb',  label: 'Museo (render_museo.glb)' },
+  { id: 'render_gtahouse.glb', label: 'Casa GTA (render_gtahouse.glb)' },
+  { id: 'render_25.1.3.glb',   label: 'Render 25.1.3 (render_25.1.3.glb)' },
+  { id: 'render_museo.glb',    label: 'Museo (render_museo.glb)' },
 ];
 
 export const QUALITY_PRESETS = {
@@ -21,7 +21,7 @@ export function isTypingInInput(event) {
 }
 
 export function initUI({
-  initialModel = 'render.glb',
+  initialModel = 'render_gtahouse.glb',
   initialQuality = 'medium',
   onSelectModel,
   onChangeQuality,
