@@ -2,11 +2,27 @@
 //  INTERFACCIA OVERLAY (selezione modello .glb, stato)
 // =====================================================================
 
-export const PRESET_MODELS = [
-  { id: 'render_gtahouse.glb', label: 'Casa GTA (render_gtahouse.glb)' },
-  { id: 'render_25.1.3.glb',   label: 'Render 25.1.3 (render_25.1.3.glb)' },
-  { id: 'render_museo.glb',    label: 'Museo (render_museo.glb)' },
-];
+import MODEL_FILES from 'virtual:models';   // tutti i .glb in public/ (vedi vite.config.js)
+
+const DEFAULT_MODEL = 'render_gtahouse.glb';
+
+// Nomi più leggibili per i modelli che conosciamo; gli altri prendono il nome dal file
+const MODEL_LABELS = {
+  'render_gtahouse.glb': 'Casa GTA',
+  'render_museo.glb': 'Museo',
+};
+
+function labelFromFile(file) {
+  if (MODEL_LABELS[file]) return MODEL_LABELS[file];
+  const base = file.replace(/\.glb$/i, '');
+  const name = base.replace(/^render[_-]?/i, '').replace(/[_-]+/g, ' ').trim() || base;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+// Il modello predefinito per primo, poi gli altri in ordine alfabetico
+export const PRESET_MODELS = [...MODEL_FILES]
+  .sort((a, b) => (b === DEFAULT_MODEL) - (a === DEFAULT_MODEL) || a.localeCompare(b))
+  .map(file => ({ id: file, label: `${labelFromFile(file)} (${file})` }));
 
 export function isTypingInInput(event) {
   const el = event?.target;
@@ -15,7 +31,7 @@ export function isTypingInInput(event) {
 }
 
 export function initUI({
-  initialModel = 'render_gtahouse.glb',
+  initialModel = DEFAULT_MODEL,
   onSelectModel,
   onRegenerate,
   onEnter,
