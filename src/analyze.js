@@ -1,7 +1,7 @@
 // =====================================================================
 //  ANALISI AUTOMATICA DEL MODELLO
 //  Legge la nuvola di punti (posizioni, normali, colori) e ricava da solo:
-//   - la scala (se il modello è in unità strane)
+//  - la scala (se il modello è in unità strane)
 //  - l'altezza del pavimento e del soffitto
 //  - dove si può camminare (mappa dall'alto) e dove ci sono muri e mobili
 //  - il punto di partenza e la direzione verso cui guardare
@@ -69,13 +69,16 @@ export function analyzeCloud(cloud, opts = {}) {
   const sliceH = (bandHi - bandLo) / 4;
   const sr = new Float32Array(N), sg = new Float32Array(N), sb = new Float32Array(N);
   const fr = new Float32Array(N), fg = new Float32Array(N), fb = new Float32Array(N);
+  const snx = new Float32Array(N), sny = new Float32Array(N), snz = new Float32Array(N);
   for (let i = 0; i < count; i++) {
     const y = pos[i * 3 + 1];
     if (y < floorY - 0.5 || y > ceilY) continue;
     const ix = Math.floor((pos[i * 3] - x0) / cell), iz = Math.floor((pos[i * 3 + 2] - z0) / cell);
     const k = iz * nx + ix;
     if (y >= bandLo && y <= bandHi) {
-      occ[k]++; slices[k] |= 1 << Math.min(3, Math.floor((y - bandLo) / sliceH)); sr[k] += col[i * 3]; sg[k] += col[i * 3 + 1]; sb[k] += col[i * 3 + 2];
+      occ[k]++; slices[k] |= 1 << Math.min(3, Math.floor((y - bandLo) / sliceH));
+      sr[k] += col[i * 3]; sg[k] += col[i * 3 + 1]; sb[k] += col[i * 3 + 2];
+      snx[k] += nor[i * 3]; sny[k] += nor[i * 3 + 1]; snz[k] += nor[i * 3 + 2];
     } else if (y < floorY + 0.3) {
       fl[k]++; fr[k] += col[i * 3]; fg[k] += col[i * 3 + 1]; fb[k] += col[i * 3 + 2];
     }
@@ -83,6 +86,7 @@ export function analyzeCloud(cloud, opts = {}) {
   const nz_ = [];
   for (let k = 0; k < N; k++) if (occ[k] > 0) nz_.push(occ[k]);
   nz_.sort((a, b) => a - b);
+  const p50 = nz_.length ? nz_[Math.floor(nz_.length * 0.5)] : 5;
   const p90 = nz_.length ? nz_[Math.floor(nz_.length * 0.9)] : 10;
   const thr = Math.max(3, 0.025 * p90);
   const obst = new Uint8Array(N);
@@ -90,12 +94,21 @@ export function analyzeCloud(cloud, opts = {}) {
   const bits = v => (v & 1) + ((v >> 1) & 1) + ((v >> 2) & 1) + ((v >> 3) & 1);
   for (let k = 0; k < N; k++) obst[k] = occ[k] >= thr && (bits(slices[k]) >= 2 || occ[k] >= 4 * thr) ? 1 : 0;
 
-  // colore medio di ogni cella (muri e oggetti, altrimenti pavimento)
+  // colore medio e vettore normale medio di ogni cella (la lunghezza codifica la dispersione intra-cella)
   const rgb = new Float32Array(N * 3);
   const hasColor = new Uint8Array(N);
+  const meanNor = new Float32Array(N * 3);
   for (let k = 0; k < N; k++) {
-    if (occ[k] > 0) { rgb[k * 3] = sr[k] / occ[k]; rgb[k * 3 + 1] = sg[k] / occ[k]; rgb[k * 3 + 2] = sb[k] / occ[k]; hasColor[k] = 1; }
-    else if (fl[k] > 0) { rgb[k * 3] = fr[k] / fl[k]; rgb[k * 3 + 1] = fg[k] / fl[k]; rgb[k * 3 + 2] = fb[k] / fl[k]; hasColor[k] = 1; }
+    if (occ[k] > 0) {
+      rgb[k * 3] = sr[k] / occ[k]; rgb[k * 3 + 1] = sg[k] / occ[k]; rgb[k * 3 + 2] = sb[k] / occ[k];
+      hasColor[k] = 1;
+      meanNor[k * 3] = snx[k] / occ[k];
+      meanNor[k * 3 + 1] = sny[k] / occ[k];
+      meanNor[k * 3 + 2] = snz[k] / occ[k];
+    } else if (fl[k] > 0) {
+      rgb[k * 3] = fr[k] / fl[k]; rgb[k * 3 + 1] = fg[k] / fl[k]; rgb[k * 3 + 2] = fb[k] / fl[k];
+      hasColor[k] = 1;
+    }
   }
 
   // dove c'è pavimento: punti di pavimento veri, con i piccoli buchi (sotto i mobili) riempiti
@@ -112,15 +125,23 @@ export function analyzeCloud(cloud, opts = {}) {
   let cxs = 0, czs = 0, nw = 0;
   for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) if (walk[iz * nx + ix]) { cxs += ix; czs += iz; nw++; }
   cxs /= Math.max(1, nw); czs /= Math.max(1, nw);
-  let best = -1, bestScore = -Infinity;
   const cap = 2.5 / cell;
+  const ranked = [];
   for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
     const k = iz * nx + ix;
     if (!walk[k]) continue;
-    const s = Math.min(dist[k], cap) - 0.06 * Math.hypot(ix - cxs, iz - czs);
-    if (s > bestScore) { bestScore = s; best = k; }
+    ranked.push({ k, s: Math.min(dist[k], cap) - 0.06 * Math.hypot(ix - cxs, iz - czs) });
   }
-  if (best < 0) best = Math.floor(nz / 2) * nx + Math.floor(nx / 2);
+  ranked.sort((a, b) => b.s - a.s);
+  // la partenza deve essere DENTRO la stanza: tra i candidati migliori sceglie il primo circondato da pareti
+  const encGrid = { nx, nz, obst, cell };
+  let best = ranked.length ? ranked[0].k : Math.floor(nz / 2) * nx + Math.floor(nx / 2);
+  // controlla i primi 400 uno per uno, poi il resto a passi (al massimo ~2000 test in tutto)
+  const tail = Math.max(1, Math.ceil((ranked.length - 400) / 1600));
+  for (let i = 0; i < ranked.length; i += i < 400 ? 1 : tail) {
+    const k = ranked[i].k;
+    if (enclosure(encGrid, k % nx, Math.floor(k / nx)) >= ENCLOSED_MIN) { best = k; break; }
+  }
   const six = best % nx, siz = Math.floor(best / nx);
   const startX = x0 + (six + 0.5) * cell, startZ = z0 + (siz + 0.5) * cell;
 
@@ -145,12 +166,31 @@ export function analyzeCloud(cloud, opts = {}) {
   const lo = Ls.length ? Ls[Math.floor(Ls.length * 0.05)] : 0.2;
   const hi = Ls.length ? Ls[Math.floor(Ls.length * 0.95)] : 0.8;
 
+  const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  const grid = {
+    cell, x0, z0, nx, nz, obst, walk, rgb, hasColor, occ, meanNor,
+    occMed: Math.max(1, p50),
+    lightLo: lo, lightHi: hi,
+    detailLo: 0.05, detailHi: 0.65,
+  };
+
+  // ---- 6. calibrazione densità dettagli, riepilogo globale e ancore automatiche ----
+  const width = maxX - minX, depth = maxZ - minZ;
+  const walkArea = nw * cell * cell;
+  const volume = walkArea > 1 ? walkArea * roomH : Math.max(10, width * depth * roomH * 0.5);
+  const { spaceFeatures, anchors } = extractSpaceAndAnchors({
+    grid, dist, eye, roomH, width, depth, walkArea, volume, diag,
+    startX, startZ,
+  });
+
   return {
     scale, floorY, ceilY, eye, roomH,
     bounds: { minX, maxX, minZ, maxZ, minY, maxY },
-    diag: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ),
+    diag,
     start: { x: startX, z: startZ, yaw },
-    grid: { cell, x0, z0, nx, nz, obst, walk, rgb, hasColor, occ, lightLo: lo, lightHi: hi },
+    grid,
+    spaceFeatures,
+    anchors,
   };
 }
 
@@ -224,6 +264,50 @@ function distanceToBlocked(walk, nx, nz) {
   return d;
 }
 
+// =====================================================================
+//  DENTRO O FUORI DALLA STANZA
+//  Un punto è "dentro" se, guardando in tutte le direzioni, quasi sempre si trova
+//  una parete o un mobile. Da un punto fuori (terrazzo, strada, pezzi di pavimento
+//  scansionati oltre i muri) molte direzioni si perdono nel vuoto senza incontrare nulla.
+// =====================================================================
+const ENCLOSED_MIN = 0.75;     // quota minima di direzioni chiuse da un ostacolo
+const ENCLOSURE_RAYS = 16;
+const ENCLOSURE_MAX_DIST = 30; // metri: oltre questa distanza senza ostacoli la direzione è "aperta"
+
+export function enclosure({ nx, nz, obst, cell }, ix, iz) {
+  const maxSteps = Math.ceil(ENCLOSURE_MAX_DIST / (cell * 0.5));
+  let hits = 0;
+  for (let r = 0; r < ENCLOSURE_RAYS; r++) {
+    const ang = r / ENCLOSURE_RAYS * Math.PI * 2;
+    const dx = Math.cos(ang) * 0.5, dz = Math.sin(ang) * 0.5;   // passi da mezza cella
+    let x = ix + 0.5, z = iz + 0.5;
+    for (let s = 0; s < maxSteps; s++) {
+      x += dx; z += dz;
+      const jx = Math.floor(x), jz = Math.floor(z);
+      if (jx < 0 || jz < 0 || jx >= nx || jz >= nz) break;     // uscito dal modello: direzione aperta
+      if (obst[jz * nx + jx]) { hits++; break; }
+    }
+  }
+  return hits / ENCLOSURE_RAYS;
+}
+
+// celle camminabili raggiungibili a piedi dalla cella sk (flood fill)
+function reachableFrom(walk, nx, nz, sk) {
+  const reach = new Uint8Array(nx * nz);
+  if (sk < 0 || sk >= nx * nz || !walk[sk]) return reach;
+  const stack = [sk];
+  reach[sk] = 1;
+  while (stack.length) {
+    const k = stack.pop();
+    const ix = k % nx, iz = (k - ix) / nx;
+    if (ix > 0 && walk[k - 1] && !reach[k - 1]) { reach[k - 1] = 1; stack.push(k - 1); }
+    if (ix < nx - 1 && walk[k + 1] && !reach[k + 1]) { reach[k + 1] = 1; stack.push(k + 1); }
+    if (iz > 0 && walk[k - nx] && !reach[k - nx]) { reach[k - nx] = 1; stack.push(k - nx); }
+    if (iz < nz - 1 && walk[k + nx] && !reach[k + nx]) { reach[k + nx] = 1; stack.push(k + nx); }
+  }
+  return reach;
+}
+
 export function lightness(r, g, b) { return 0.299 * r + 0.587 * g + 0.114 * b; }
 
 // Si può stare in questo punto? (controlla 4 punti attorno, raggio ~10 cm, come la mappa)
@@ -242,9 +326,42 @@ export function canStand(grid, x, z, radius = 0.1) {
 //   sat:    0 = colori spenti, 1 = colori vivi
 //   warm:   0 = freddo (blu, verde), 1 = caldo (rosso, arancio, giallo)
 //   open:   0 = angusto, 1 = spazio ampio
+//   detail: 0 = superfici lisce, 1 = alta densità di dettagli (varianza normali)
 // =====================================================================
+// Calcola il dettaglio grezzo nell'intorno di (x, z) combinando:
+//  - densità di superfici/oggetti presenti nel raggio (rispetto alla mediana del modello)
+//  - dispersione sferica complessiva delle normali nell'intorno (intra-cella + inter-cella)
+function rawDetailAt(grid, x, z, radius = 3) {
+  const { cell, x0, z0, nx, nz, occ, meanNor, occMed } = grid;
+  const r = Math.ceil(radius / cell);
+  const cx = Math.floor((x - x0) / cell), cz = Math.floor((z - z0) / cell);
+  let wTot = 0, wOcc = 0, massSum = 0, mx = 0, my = 0, mz = 0;
+  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+    const ix = cx + dx, iz = cz + dz;
+    const d = Math.hypot(dx, dz) * cell;
+    if (d > radius || ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+    const w = 1 - d / radius;
+    wTot += w;
+    const k = iz * nx + ix;
+    if (!occ[k]) continue;
+    const relMass = Math.min(2.5, occ[k] / Math.max(1, occMed));
+    const wObj = w * relMass;
+    wOcc += wObj;
+    massSum += wObj;
+    if (meanNor) {
+      mx += meanNor[k * 3] * wObj;
+      my += meanNor[k * 3 + 1] * wObj;
+      mz += meanNor[k * 3 + 2] * wObj;
+    }
+  }
+  if (wTot < 1e-6 || wOcc < 1e-6) return 0;
+  const occDensity = clamp((massSum / wTot) * 2.2, 0, 1);
+  const normDisp = clamp(1 - Math.hypot(mx, my, mz) / wOcc, 0, 1);
+  return occDensity * 0.6 + normDisp * 0.4;
+}
+
 export function moodAt(grid, x, z, radius = 3) {
-  const { cell, x0, z0, nx, nz, rgb, hasColor, walk, occ, lightLo, lightHi } = grid;
+  const { cell, x0, z0, nx, nz, rgb, hasColor, walk, occ, lightLo, lightHi, detailLo, detailHi } = grid;
   const r = Math.ceil(radius / cell);
   const cx = Math.floor((x - x0) / cell), cz = Math.floor((z - z0) / cell);
   let wsum = 0, R = 0, G = 0, B = 0, free = 0, tot = 0;
@@ -257,9 +374,13 @@ export function moodAt(grid, x, z, radius = 3) {
     if (walk[k]) free++;
     if (!hasColor[k] || !occ[k]) continue;
     const w = 1 - d / radius;
-    wsum += w; R += rgb[k * 3] * w; G += rgb[k * 3 + 1] * w; B += rgb[k * 3 + 2] * w;
+    wsum += w;
+    R += rgb[k * 3] * w; G += rgb[k * 3 + 1] * w; B += rgb[k * 3 + 2] * w;
   }
-  if (wsum < 1e-6) return { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5 };
+  const open = clamp((free / Math.max(1, tot)) * 1.4, 0, 1);
+  const rawD = rawDetailAt(grid, x, z, radius);
+  const detail = clamp((rawD - detailLo) / Math.max(0.08, detailHi - detailLo), 0, 1);
+  if (wsum < 1e-6) return { bright: 0.5, sat: 0.3, warm: 0.5, open, detail };
   R /= wsum; G /= wsum; B /= wsum;
   const L = lightness(R, G, B);
   const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
@@ -273,5 +394,206 @@ export function moodAt(grid, x, z, radius = 3) {
   }
   const warm = sat < 0.08 ? 0.5 : (1 + Math.cos((hue - 30) * Math.PI / 180)) / 2;
   const bright = clamp((L - lightLo) / Math.max(0.05, lightHi - lightLo), 0, 1);
-  return { bright, sat: clamp(sat * 1.6, 0, 1), warm, open: clamp((free / Math.max(1, tot)) * 1.4, 0, 1) };
+  return {
+    bright,
+    sat: clamp(sat * 1.6, 0, 1),
+    warm,
+    open,
+    detail,
+  };
+}
+
+// =====================================================================
+//  FEATURE GLOBALI E SELEZIONE AUTOMATICA DI 2-4 ANCORE SPAZIALI
+//  Sceglie punti camminabili ben distanziati e percettivamente distinti
+//  (luce, calore, saturazione, apertura, dettaglio), in modo deterministico.
+// =====================================================================
+function describeZone(f) {
+  const light = f.bright > 0.62 ? 'luminosa' : f.bright < 0.38 ? 'in ombra' : 'raccolta';
+  const temp = f.warm > 0.6 ? 'calda' : f.warm < 0.4 ? 'fredda' : (f.detail > 0.55 ? 'ricca di dettagli' : 'aperta');
+  return `Zona ${light} e ${temp}`;
+}
+
+function moodDistance(a, b) {
+  return Math.hypot(
+    (a.bright - b.bright) * 1.2,
+    (a.warm - b.warm) * 1.1,
+    (a.sat - b.sat) * 0.9,
+    (a.detail - b.detail) * 1.0,
+    (a.open - b.open) * 0.8,
+  );
+}
+
+function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea, volume, diag, startX, startZ }) {
+  const { cell, x0, z0, nx, nz, walk } = grid;
+  const startK = Math.floor((startZ - z0) / cell) * nx + Math.floor((startX - x0) / cell);
+  const reach = reachableFrom(walk, nx, nz, startK);
+  const walkIndices = [];
+  for (let k = 0; k < nx * nz; k++) if (walk[k]) walkIndices.push(k);
+
+  // Sottocampiona al massimo ~260 celle camminabili in modo uniforme e deterministico
+  const stride = Math.max(1, Math.floor(walkIndices.length / 260));
+  const sampleRadius = clamp(diag * 0.18, 2.0, 4.5);
+
+  // Calibra i percentili 5%-95% del dettaglio grezzo sul modello (come lightLo/lightHi per la luce)
+  const rawDetails = [];
+  const rawCoords = [];
+  for (let i = 0; i < walkIndices.length; i += stride) {
+    const k = walkIndices[i];
+    const ix = k % nx, iz = (k - ix) / nx;
+    const x = x0 + (ix + 0.5) * cell;
+    const z = z0 + (iz + 0.5) * cell;
+    rawCoords.push({
+      x, z,
+      clearance: dist[k] * cell,
+      reachable: !!reach[k],
+      enclosed: enclosure(grid, ix, iz),
+    });
+    rawDetails.push(rawDetailAt(grid, x, z, 3));
+  }
+  if (rawDetails.length >= 4) {
+    const sorted = [...rawDetails].sort((a, b) => a - b);
+    grid.detailLo = sorted[Math.floor(sorted.length * 0.05)];
+    grid.detailHi = sorted[Math.floor(sorted.length * 0.95)];
+  }
+
+  const candidates = rawCoords.map(c => ({
+    ...c,
+    features: moodAt(grid, c.x, c.z, sampleRadius),
+  }));
+
+  // Fallback se la maschera walk fosse quasi vuota
+  if (!candidates.length) {
+    const fallbackMood = moodAt(grid, startX, startZ, 3);
+    candidates.push({ x: startX, z: startZ, clearance: 1, reachable: true, enclosed: 1, features: fallbackMood });
+  }
+
+  // Medie globali dello spazio
+  const avg = { bright: 0, sat: 0, warm: 0, open: 0, detail: 0 };
+  for (const c of candidates) {
+    avg.bright += c.features.bright;
+    avg.sat += c.features.sat;
+    avg.warm += c.features.warm;
+    avg.open += c.features.open;
+    avg.detail += c.features.detail;
+  }
+  const inv = 1 / candidates.length;
+  avg.bright *= inv; avg.sat *= inv; avg.warm *= inv; avg.open *= inv; avg.detail *= inv;
+
+  const reverbDecay = clamp(1.5 + Math.max(0, Math.log10(Math.max(10, volume)) - 1.0) * 2.6, 1.8, 8.5);
+  const reverbWet = clamp(0.22 + avg.open * 0.45, 0.2, 0.72);
+
+  const spaceFeatures = {
+    width: +width.toFixed(2),
+    depth: +depth.toFixed(2),
+    height: +roomH.toFixed(2),
+    walkArea: +walkArea.toFixed(1),
+    volume: +volume.toFixed(1),
+    diag: +diag.toFixed(2),
+    bright: +avg.bright.toFixed(3),
+    warm: +avg.warm.toFixed(3),
+    sat: +avg.sat.toFixed(3),
+    open: +avg.open.toFixed(3),
+    detail: +avg.detail.toFixed(3),
+    reverbSuggested: {
+      decay: +reverbDecay.toFixed(2),
+      wet: +reverbWet.toFixed(2),
+    },
+  };
+
+  // ---- VINCOLO DI POSIZIONE DELLE SORGENTI ----
+  // Una sorgente può stare solo in una cella:
+  //  1. raggiungibile a piedi dal punto di partenza
+  //  2. dentro la stanza (circondata da pareti, vedi enclosure)
+  //  3. ad almeno minClear metri da muri e mobili
+  // Se il modello è strano e nessuna cella passa tutti i controlli, i vincoli si allentano un passo alla volta.
+  const inside = candidates.filter(c => c.reachable && c.enclosed >= ENCLOSED_MIN);
+  const ref = inside.length ? inside : candidates.filter(c => c.reachable);
+  // misure della parte "interna" (non del bounding box, che può includere pavimento esterno)
+  let ixMin = Infinity, ixMax = -Infinity, izMin = Infinity, izMax = -Infinity;
+  for (const c of (ref.length ? ref : candidates)) {
+    ixMin = Math.min(ixMin, c.x); ixMax = Math.max(ixMax, c.x);
+    izMin = Math.min(izMin, c.z); izMax = Math.max(izMax, c.z);
+  }
+  const roomW = ixMax - ixMin + cell, roomD = izMax - izMin + cell;
+  const roomDiag = Math.max(cell * 2, Math.hypot(roomW, roomD));
+  const insideArea = walkArea * (ref.length / Math.max(1, candidates.length));
+  const minClear = 0.45;   // metri da muri e mobili (come prima)
+
+  const levels = [
+    c => c.reachable && c.enclosed >= ENCLOSED_MIN && c.clearance >= minClear,
+    c => c.reachable && c.enclosed >= ENCLOSED_MIN && c.clearance >= minClear * 0.5,
+    c => c.reachable && c.enclosed >= 0.6,
+    c => c.reachable,
+    () => true,
+  ];
+  let pool = candidates;
+  for (const ok of levels) {
+    const p = candidates.filter(ok);
+    if (p.length >= 2) { pool = p; break; }
+  }
+
+  // Numero target di ancore (2-4) proporzionale alla superficie interna camminabile
+  const targetCount = insideArea < 20 || roomDiag < 8 ? 2 : insideArea < 70 ? 3 : 4;
+  const minSep = Math.max(Math.min(2.0, roomDiag * 0.3), roomDiag * 0.18);
+  const selected = [];
+
+  // Ancora 1: punto con maggiore carattere locale, preferibilmente non coincidente col punto di partenza
+  let first = pool[0], bestFirst = -Infinity;
+  for (const c of pool) {
+    const dStart = Math.hypot(c.x - startX, c.z - startZ) / Math.max(1, roomDiag);
+    const contrast = moodDistance(c.features, avg);
+    const score = contrast * 0.65 + Math.min(dStart, 0.6) * 0.55 + Math.min(c.clearance, 1.5) * 0.08;
+    if (score > bestFirst) { bestFirst = score; first = c; }
+  }
+  selected.push(first);
+
+  // Ancore 2..N: farthest-point sampling combinato (distanza spaziale + contrasto atmosferico)
+  while (selected.length < targetCount && pool.length > selected.length) {
+    let best = null, bestScore = -Infinity, bestMinD = 0;
+    for (const c of pool) {
+      let minD = Infinity, minF = Infinity;
+      for (const s of selected) {
+        const d = Math.hypot(c.x - s.x, c.z - s.z);
+        if (d < minD) minD = d;
+        const fd = moodDistance(c.features, s.features);
+        if (fd < minF) minF = fd;
+      }
+      if (minD < 0.25) continue;
+      const spatialNorm = minD / Math.max(1, roomDiag);
+      const score = spatialNorm * 0.72 + minF * 0.28 + Math.min(c.clearance, 1.5) * 0.04;
+      if (score > bestScore) { bestScore = score; best = c; bestMinD = minD; }
+    }
+    if (!best) break;
+    if (selected.length >= 2 && bestMinD < minSep) break;
+    selected.push(best);
+  }
+
+  // Calcola raggio d'azione proporzionato alla distanza verso l'ancora vicina
+  const anchors = selected.map((a, idx) => {
+    let nearest = roomDiag * 0.5;
+    for (let j = 0; j < selected.length; j++) {
+      if (j === idx) continue;
+      const d = Math.hypot(a.x - selected[j].x, a.z - selected[j].z);
+      if (d < nearest) nearest = d;
+    }
+    // raggio d'azione proporzionato alla stanza: in una stanza piccola non deve "sentirsi" da fuori
+    const radius = clamp(nearest * 0.72, Math.min(3.2, Math.max(2.0, roomDiag * 0.45)), Math.max(4.5, roomDiag * 0.42));
+    return {
+      id: `a${idx + 1}`,
+      title: describeZone(a.features),
+      pos: [+a.x.toFixed(2), +eye.toFixed(2), +a.z.toFixed(2)],
+      radius: +radius.toFixed(2),
+      inside: +a.enclosed.toFixed(2),
+      features: {
+        bright: +a.features.bright.toFixed(3),
+        warm: +a.features.warm.toFixed(3),
+        sat: +a.features.sat.toFixed(3),
+        open: +a.features.open.toFixed(3),
+        detail: +a.features.detail.toFixed(3),
+      },
+    };
+  });
+
+  return { spaceFeatures, anchors };
 }
