@@ -2,17 +2,29 @@
 //  INTERFACCIA OVERLAY (selezione modello .glb, qualità punti, ricordo, stato audio)
 // =====================================================================
 
-export const PRESET_MODELS = [
-  { id: 'render.glb',        label: 'Spazio predefinito (render.glb)' },
-  { id: 'render_25.1.3.glb', label: 'Render 25.1.3 (render_25.1.3.glb)' },
-  { id: 'render_museo.glb',  label: 'Museo (render_museo.glb)' },
-];
+// Tutti i .glb in public/: Vite li elenca da solo (e aggiorna l'elenco se ne aggiungi o togli uno)
+const MODEL_FILES = Object.keys(import.meta.glob('/public/*.glb', { query: '?url', import: 'default' }))
+  .map(path => path.split('/').pop());
 
-export const QUALITY_PRESETS = {
-  low:    { label: 'Bassa (600k punti)', maxPoints: 600000 },
-  medium: { label: 'Media (1M punti)',   maxPoints: 1000000 },
-  high:   { label: 'Alta (2M punti)',    maxPoints: 2000000 },
+const DEFAULT_MODEL = 'render_gtahouse.glb';
+
+// Nomi più leggibili per i modelli che conosciamo; gli altri prendono il nome dal file
+const MODEL_LABELS = {
+  'render_gtahouse.glb': 'Casa GTA',
+  'render_museo.glb': 'Museo',
 };
+
+function labelFromFile(file) {
+  if (MODEL_LABELS[file]) return MODEL_LABELS[file];
+  const base = file.replace(/\.glb$/i, '');
+  const name = base.replace(/^render[_-]?/i, '').replace(/[_-]+/g, ' ').trim() || base;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+// Il modello predefinito per primo, poi gli altri in ordine alfabetico
+export const PRESET_MODELS = [...MODEL_FILES]
+  .sort((a, b) => (b === DEFAULT_MODEL) - (a === DEFAULT_MODEL) || a.localeCompare(b))
+  .map(file => ({ id: file, label: `${labelFromFile(file)} (${file})` }));
 
 export function isTypingInInput(event) {
   const el = event?.target;
@@ -21,10 +33,8 @@ export function isTypingInInput(event) {
 }
 
 export function initUI({
-  initialModel = 'render.glb',
-  initialQuality = 'medium',
+  initialModel = DEFAULT_MODEL,
   onSelectModel,
-  onChangeQuality,
   onRegenerate,
   onEnter,
   onAccessCode,
@@ -34,7 +44,6 @@ export function initUI({
   const modelSelect = document.getElementById('model-select');
   const fileInput = document.getElementById('glb-file');
   const fileNameLabel = document.getElementById('file-name');
-  const qualitySelect = document.getElementById('quality-select');
   const memoryInput = document.getElementById('memory-input');
   const anchorsList = document.getElementById('anchors-list');
   const regenBtn = document.getElementById('regen-btn');
@@ -66,16 +75,6 @@ export function initUI({
   }
   modelSelect.value = initialModel;
 
-  // Popola i preset qualità
-  qualitySelect.innerHTML = '';
-  for (const [key, q] of Object.entries(QUALITY_PRESETS)) {
-    const opt = document.createElement('option');
-    opt.value = key;
-    opt.textContent = q.label;
-    qualitySelect.appendChild(opt);
-  }
-  qualitySelect.value = QUALITY_PRESETS[initialQuality] ? initialQuality : 'medium';
-
   function revokeActiveObjectUrl() {
     if (activeObjectUrl) {
       URL.revokeObjectURL(activeObjectUrl);
@@ -101,11 +100,6 @@ export function initUI({
     activeObjectUrl = URL.createObjectURL(file);
     fileNameLabel.textContent = file.name;
     onSelectModel({ url: activeObjectUrl, name: file.name, isBlob: true });
-  });
-
-  qualitySelect.addEventListener('change', () => {
-    const preset = QUALITY_PRESETS[qualitySelect.value] || QUALITY_PRESETS.medium;
-    onChangeQuality(preset.maxPoints);
   });
 
   memoryInput?.addEventListener('input', () => { dirty = true; });
@@ -141,9 +135,6 @@ export function initUI({
   window.addEventListener('beforeunload', revokeActiveObjectUrl);
 
   return {
-    getMaxPoints() {
-      return (QUALITY_PRESETS[qualitySelect.value] || QUALITY_PRESETS.medium).maxPoints;
-    },
     getMemoryText() {
       return (memoryInput?.value || '').trim();
     },
