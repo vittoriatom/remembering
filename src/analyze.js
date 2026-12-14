@@ -187,7 +187,7 @@ export function analyzeCloud(cloud, opts = {}) {
   const width = maxX - minX, depth = maxZ - minZ;
   const walkArea = nw * cell * cell;
   const volume = walkArea > 1 ? walkArea * roomH : Math.max(10, width * depth * roomH * 0.5);
-  const { spaceFeatures, anchors, objects } = extractSpaceAndAnchors({
+  const { spaceFeatures, anchors, objects, anchorCtx } = extractSpaceAndAnchors({
     grid, dist, eye, roomH, width, depth, walkArea, volume, diag,
     startX, startZ,
     objInput: { high, top, floorY, highBand: highHi - highLo, occBand: bandHi - bandLo, floorMask },
@@ -202,6 +202,7 @@ export function analyzeCloud(cloud, opts = {}) {
     spaceFeatures,
     anchors,
     objects,
+    anchorCtx,
   };
 }
 
@@ -596,6 +597,7 @@ function looksLikeWall(cells, { nx, nz, cell, obst, furn, floorMask }) {
 }
 
 function describeObject(o) {
+  if (o.labelIt) return o.labelIt;   // riconosciuto dalla rete: il nome vero è più utile di una descrizione
   const size = o.area < 0.6 ? 'piccolo oggetto' : o.area < 2.5 ? 'oggetto' : 'grande arredo';
   const h = o.height > 1.3 ? ' alto' : o.height < 0.6 ? ' basso' : '';
   const c = o.contrast > 0.6 ? (o.sat > 0.35 ? ' dai colori vivi' : ' che spicca') : '';
@@ -748,18 +750,32 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
       clearance: 1.5,
       reachable: true,
       enclosed,
-      relevance: o.relevance,
       object: o,
       features: moodAt(grid, o.x, o.z, sampleRadius),
     });
   }
+  // tutto ciò che serve per scegliere le ancore resta in anchorCtx: quando il riconoscimento
+  // degli oggetti aggiunge le etichette, reselectAnchors() le sceglie di nuovo
+  const anchorCtx = { pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye };
+  const anchors = buildAnchors(anchorCtx);
+  return { spaceFeatures, anchors, objects, anchorCtx };
+}
+
+// Ricalcola le ancore dopo che gli oggetti hanno cambiato rilevanza o etichetta
+export function reselectAnchors(world) {
+  if (!world?.anchorCtx) return world?.anchors || [];
+  world.anchors = buildAnchors(world.anchorCtx);
+  return world.anchors;
+}
+
+function buildAnchors({ pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye }) {
   const useObjects = objCandidates.length >= 2;
   const selected = useObjects
     ? pickAnchors(objCandidates, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode: true })
     : pickAnchors(pool, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode: false });
 
   // Calcola raggio d'azione proporzionato alla distanza verso l'ancora vicina
-  const anchors = selected.map((a, idx) => {
+  return selected.map((a, idx) => {
     let nearest = roomDiag * 0.5;
     for (let j = 0; j < selected.length; j++) {
       if (j === idx) continue;
@@ -784,6 +800,9 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
         height: +o.height.toFixed(2),
         size: o.size.map(v => +v.toFixed(2)),
         relevance: +o.relevance.toFixed(3),
+        label: o.label || null,          // classe riconosciuta dalla rete (inglese, COCO), se c'è
+        labelIt: o.labelIt || null,
+        labelScore: o.label ? +o.labelScore.toFixed(2) : 0,
       } : null,
       features: {
         bright: +a.features.bright.toFixed(3),
@@ -794,8 +813,6 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
       },
     };
   });
-
-  return { spaceFeatures, anchors, objects };
 }
 
 // Sceglie le ancore: la prima è la più caratteristica, le altre lontane dalle già scelte
@@ -803,7 +820,7 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
 function pickAnchors(pool, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode }) {
   const selected = [];
   if (!pool.length) return selected;
-  const rel = c => (objectMode ? c.relevance : 0);
+  const rel = c => (objectMode ? (c.object?.relevance ?? 0) : 0);
 
   // Ancora 1: punto con maggiore carattere locale, preferibilmente non coincidente col punto di partenza
   let first = pool[0], bestFirst = -Infinity;

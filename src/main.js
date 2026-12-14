@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
-import { analyzeCloud, canStand, moodAt } from './analyze.js';
+import { analyzeCloud, canStand, moodAt, reselectAnchors } from './analyze.js';
 import { initUI, isTypingInInput } from './ui.js';
 import { generateMusicProfile } from './profileGenerator.js';
 import {
@@ -28,6 +28,9 @@ const POINTS_PER_M2 = 2500;       // densità desiderata: i modelli piccoli usan
 const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
 const MODEL_CREDIT = '';          // es. 'Modello 3D: Nome Autore · CC BY 4.0' (appare in basso a sinistra)
 const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in punti
+// riconoscimento degli oggetti con la rete neurale: si spegne con ?detect=0
+const DETECT_OBJECTS = new URLSearchParams(location.search).get('detect') !== '0';
+const DEBUG_DETECT = new URLSearchParams(location.search).has('debugdetect');   // tiene le foto in window.rememberingDetect
 
 // =====================================================================
 //  STATO
@@ -302,6 +305,7 @@ async function loadScene(source = currentSource) {
 
   let cloud;
   let usedDemo = false;
+  let gltfRoot = null;              // la mesh resta in memoria fino al riconoscimento degli oggetti
   try {
     if (!source.isBlob) {
       setStatus(`Verifico ${source.name}...`);
@@ -324,8 +328,8 @@ async function loadScene(source = currentSource) {
       f => setStatus(`Preparo i punti... ${Math.round(f * 100)}%`),
       isCancelled,
     );
-    disposeGltfScene(gltf.scene);
-    if (isCancelled() || !cloud) return;
+    if (isCancelled() || !cloud) { disposeGltfScene(gltf.scene); return; }
+    gltfRoot = gltf.scene;
   } catch (err) {
     if (isCancelled()) return;
     console.error(err);
@@ -336,8 +340,35 @@ async function loadScene(source = currentSource) {
 
   setStatus('Analizzo lo spazio...');
   await nextFrame();
-  if (isCancelled()) return;
+  if (isCancelled()) { disposeGltfScene(gltfRoot); return; }
   world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
+
+  // COSA sono gli oggetti: la rete dà un nome a quelli che riconosce e le ancore si scelgono di nuovo
+  if (gltfRoot && DETECT_OBJECTS) {
+    try {
+      const { detectObjects } = await import('./detect.js');
+      const res = await detectObjects({
+        renderer, gltfRoot, world, canStand, skipNames: SKIP_NAMES,
+        onProgress: (f, msg) => { if (msg) setStatus(msg); },
+        isCancelled,
+        keepViews: DEBUG_DETECT,
+      });
+      if (res) {
+        if (res.labeled) reselectAnchors(world);
+        world.detection = res;
+        if (DEBUG_DETECT) window.rememberingDetect = res;
+        console.log('Riconoscimento oggetti:', {
+          viste: res.views, riquadri: res.detections, etichettati: res.labeled, ms: res.ms,
+          oggetti: world.objects.filter(o => o.label).map(o => `${o.labelIt} (${o.labelScore.toFixed(2)})`),
+        });
+      }
+    } catch (err) {
+      console.warn('Riconoscimento oggetti non disponibile, uso solo la geometria:', err);
+    }
+  }
+  disposeGltfScene(gltfRoot);
+  gltfRoot = null;
+  if (isCancelled()) return;
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(cloud.pos, 3));
