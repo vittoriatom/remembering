@@ -51,6 +51,7 @@ http://localhost:5173/?model=other_model.glb
 | Z / X | Smaller / larger dots |
 | M | Show or hide the minimap |
 | F | Fog on or off |
+| G | Focus effect on or off |
 | V | Audio on or off |
 | C | Walls on or off (use it if you get stuck) |
 | P | Print your position and the mood of the place |
@@ -62,6 +63,7 @@ http://localhost:5173/?model=other_model.glb
 2. **Automatic analysis** (`src/analyze.js`). From the cloud of points the program finds the floor and ceiling height, rescales models in unusual units, builds a top-down grid of walls, furniture and free floor, keeps only the connected walkable areas, and chooses a starting point away from the walls, facing the longest view.
 It also places 2 to 4 sound sources (anchors), and both these and the starting point are kept inside the room: a spot only counts if it can be reached on foot from the start, is surrounded by walls in at least 75% of directions, and is at least 45 cm from walls and furniture. This way, floor scanned outside the walls (a terrace, a street past a door) never gets a source.
 3. **Dot rendering.** A custom shader draws each point as a round dot. Size depends on distance, points facing the viewer are brighter, and fog fades the far field.
+   **Focus.** If you stop and look at an object from close by (within about 2.5 m), the points of that object are sampled again from the original mesh, much denser (a few millimetres apart), so it shows the real texture of the scan, while the rest of the room dims slightly. Looking away or stepping back brings the dots back (`src/focus.js`, `src/focusDetail.js`).
 4. **Navigation.** `PointerLockControls` provide mouse look and WASD. Movement is checked against the walkable grid, so you slide along walls instead of crossing them. The minimap is drawn from the same grid.
 5. **Music that follows the place.** Around the viewer, the program reads the average colour of the surfaces and turns it into music (Tone.js):
 
