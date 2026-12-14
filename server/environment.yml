@@ -1,0 +1,11 @@
+# Conda alternative to ./server/run.sh's uv setup (Apple Silicon Mac only).
+#   conda env create -f server/environment.yml
+#   PYTHON=$(conda run -n remembering-audio which python) ./server/run.sh
+name: remembering-audio
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - -r requirements-lock.txt
