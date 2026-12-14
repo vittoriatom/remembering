@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
-import { analyzeCloud, canStand, moodAt } from './analyze.js';
+import { createFocus, FOCUS } from './focus.js';
+import { createDetailSampler } from './focusDetail.js';
+import { analyzeCloud, canStand, moodAt, reselectAnchors } from './analyze.js';
 import { initUI, isTypingInInput } from './ui.js';
 import { captureViews } from './snapshots.js';
 import {
@@ -26,12 +28,16 @@ import {
 //  oppure aprire la pagina con  ?model=nomefile.glb .
 //  Tutto il resto (pavimento, scala, partenza, mappa, musica) è automatico.
 // =====================================================================
-const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render.glb';
-const MIN_POINTS = 350000;        // soglia minima di punti per modelli piccoli
-const POINTS_PER_M2 = 2500;       // densità desiderata: i modelli piccoli usano meno punti
+const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render_gtahouse.glb';
+const MIN_POINTS = 600000;        // minimo di punti, anche per modelli piccoli
+const MAX_POINTS = 3000000;       // massimo di punti (abbassalo, es. 1500000, se il computer è lento)
+const POINTS_PER_M2 = 2500;       // densità: il numero di punti segue la superficie del modello
 const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
 const MODEL_CREDIT = '';          // es. 'Modello 3D: Nome Autore · CC BY 4.0' (appare in basso a sinistra)
 const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in punti
+// riconoscimento degli oggetti con la rete neurale: si spegne con ?detect=0
+const DETECT_OBJECTS = new URLSearchParams(location.search).get('detect') !== '0';
+const DEBUG_DETECT = new URLSearchParams(location.search).has('debugdetect');   // tiene le foto in window.rememberingDetect
 
 // =====================================================================
 //  STATO
@@ -39,15 +45,18 @@ const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in pun
 let world = null;                 // risultato dell'analisi (si riempie dopo il caricamento)
 let musicState = null;            // stato della sessione sul server audio (Stable Audio 3)
 let modelLoaded = false;
+let focus = null;                 // messa a fuoco (si crea dopo il caricamento)
+let detailSampler = null;         // riprende i punti fitti dalla mesh per la zona a fuoco
+let detailPoints = null;          // i punti fitti attualmente in scena
+let detailJob = null;             // { key, c } della zona in preparazione
+let detailAmt = 0;                // 0..1, passaggio dai pallini normali a quelli fitti
+let focusOn = true;
 let collisions = true;
 let eyeY = EYE_HEIGHT;
 let currentCloudPoints = null;
-let anchorMarkers = [];
-let showAnchors = true;
 let loadGeneration = 0;
 let musicGeneration = 0;
 let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
-let maxPoints = 1000000;
 
 // =====================================================================
 //  SCENA
@@ -67,16 +76,35 @@ const PR = renderer.getPixelRatio();
 // =====================================================================
 //  EFFETTO A PALLINI
 // =====================================================================
-let dotSize = 14;
 const MAX_PULSE_ANCHORS = 8;          // il server usa al massimo 6 ancore
 const BODY_TRAIL = 16;                // posizioni del corpo ricordate: una ogni 75 ms, scia di ~1.1 s
 const BODY_R_WALKING = 0.18;          // m: con i muri attivi si sfiorano appena
 const BODY_R_GHOST = 0.38;            // m: attraversando i muri il corpo è largo come una persona
 let dotMotion = true;
+
+// La grandezza dei pallini si calcola da sola: segue la distanza media tra i punti
+// del modello (più punti per m² = pallini più piccoli) e l'altezza della finestra.
+// dotScale = diametro del pallino diviso la distanza tra i punti.
+// I punti sono sparsi a caso, quindi una parte di sfondo resta sempre visibile:
+//   0.9 (minimo)  ~ metà superficie vuota, effetto "polvere"
+//   1.3 (default) ~ un quarto vuoto, pallini ben leggibili
+//   2.1 (massimo) quasi pieno, effetto "pittura" senza diventare macchie
+// Z / X lo cambiano, ma sempre dentro [DOT_SCALE_MIN, DOT_SCALE_MAX].
+const DOT_SCALE_DEFAULT = 1.3;
+const DOT_SCALE_MIN = 0.9;
+const DOT_SCALE_MAX = 2.1;
+const DOT_SCALE_STEP = 1.1;       // ogni pressione di Z / X cambia la grandezza del 10%
+const DOT_NEAR = 0.6;             // fino a questa distanza (m) le superfici restano piene
+const DOT_MIN_PX = 1.6;           // i pallini lontani non scendono sotto questa misura (px)
+const DOT_MAX_VIEW = 0.05;        // e i vicini non superano questa frazione dell'altezza dello schermo
+let dotScale = DOT_SCALE_DEFAULT;
+let pointSpacing = 0.02;          // distanza media tra i punti (m), si aggiorna a ogni modello
+const gpuMaxPoint = renderer.getContext().getParameter(renderer.getContext().ALIASED_POINT_SIZE_RANGE)[1] || 64;
+
 const dotMaterial = new THREE.ShaderMaterial({
   uniforms: {
-    uSize:     { value: dotSize * PR },
-    uMinSize:  { value: 1.6 * PR },
+    uSize:     { value: 14 * PR },
+    uMinSize:  { value: DOT_MIN_PX * PR },
     uMaxSize:  { value: 14 * PR },
     uBg:       { value: new THREE.Color(BG) },
     uFogNear:  { value: 4 },
@@ -95,6 +123,16 @@ const dotMaterial = new THREE.ShaderMaterial({
     uBodyR:       { value: 0.18 },
     uCam:         { value: new THREE.Vector3(0, -1000, 0) },
     uCamVel:      { value: new THREE.Vector3() },
+    // messa a fuoco (vedi focus.js): zona = riquadro (centro, mezze misure) arrotondato di uFocusR
+    uFocusC:     { value: new THREE.Vector3() },
+    uFocusH:     { value: new THREE.Vector3() },
+    uFocusR:     { value: 0.5 },
+    uFocusSoft:  { value: FOCUS.SOFT },
+    uFocusAmt:   { value: 0 },
+    uFocusBoost: { value: FOCUS.BOOST },
+    uFocusDim:   { value: FOCUS.DIM },
+    uSizeCap:    { value: 64 },
+    uDetailLayer: { value: 0 },  // 1 = è lo strato dei punti fitti (visibile solo nella zona a fuoco)
   },
   vertexColors: true,
   vertexShader: `
@@ -118,6 +156,17 @@ const dotMaterial = new THREE.ShaderMaterial({
     varying vec3 vColor;
     varying float vDepth;
     varying float vShade;
+
+    uniform vec3 uFocusC;
+    uniform vec3 uFocusH;
+    uniform float uFocusR;
+    uniform float uFocusSoft;
+    uniform float uFocusAmt;
+    uniform float uFocusBoost;
+    uniform float uSizeCap;
+    uniform float uDetailLayer;
+    varying float vFocus;
+    varying float vOut;
 
     float hash(vec3 p) {
       return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -194,12 +243,21 @@ const dotMaterial = new THREE.ShaderMaterial({
         p += disp * uMotion;
       }
       vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      // messa a fuoco (focus.js): sulla posizione già spostata dall'aria
+      vec3 wp = (modelMatrix * vec4(p, 1.0)).xyz;
+      float sd = length(max(abs(wp - uFocusC) - uFocusH, 0.0)) - uFocusR;
+      float inside = 1.0 - smoothstep(0.0, uFocusSoft, sd);
+      vFocus = uFocusAmt * inside;
+      vOut = uFocusAmt * (1.0 - inside);
       vec3 n = normalize(normalMatrix * normal);
       float facing = abs(dot(n, normalize(-mv.xyz)));
       vShade = 0.55 + 0.45 * facing;
       vColor = color;
       vDepth = -mv.z;
-      gl_PointSize = clamp(uSize / -mv.z, uMinSize, uMaxSize);
+      float size = clamp(uSize / -mv.z, uMinSize, uMaxSize);
+      gl_PointSize = uDetailLayer > 0.5
+        ? min(size * vFocus, uSizeCap)                                // punti fitti: crescono solo dentro la zona
+        : min(size * mix(1.0, uFocusBoost, vFocus), uSizeCap);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: `
@@ -208,20 +266,44 @@ const dotMaterial = new THREE.ShaderMaterial({
     uniform float uFogFar;
     uniform float uFogAmt;
     uniform float uContrast;
+    uniform float uFocusDim;
     varying vec3 vColor;
     varying float vDepth;
     varying float vShade;
+    varying float vFocus;
+    varying float vOut;
     void main() {
       vec2 c = gl_PointCoord - 0.5;
       if (dot(c, c) > 0.25) discard;
       vec3 col = pow(vColor, vec3(0.8));
       col = (col - 0.5) * uContrast + 0.5;
       col *= vShade;
-      float fog = smoothstep(uFogNear, uFogFar, vDepth) * uFogAmt;
+      // a fuoco: i colori veri della texture, con appena un po' di ombreggiatura per la forma
+      vec3 real = vColor * mix(1.0, vShade, 0.3);
+      col = mix(col, real, vFocus);
+      float fog = smoothstep(uFogNear, uFogFar, vDepth) * uFogAmt * (1.0 - vFocus);
       col = mix(col, uBg, fog);
+      col = mix(col, uBg, vOut * uFocusDim);   // il resto della scena si attenua un po'
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }`,
 });
+
+// Ricalcola la grandezza dei pallini (dopo ogni modello, ogni Z / X e ogni ridimensionamento)
+function updateDotSize() {
+  const hPx = renderer.domElement.height;                                  // pixel reali
+  const focalPx = hPx / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  const worldDiameter = dotScale * pointSpacing;                            // metri
+  const u = dotMaterial.uniforms;
+  u.uSize.value = worldDiameter * focalPx;                                  // px a 1 metro di distanza
+  const minPx = DOT_MIN_PX * PR;
+  u.uMinSize.value = minPx;
+  u.uMaxSize.value = Math.max(minPx, Math.min(u.uSize.value / DOT_NEAR, hPx * DOT_MAX_VIEW, gpuMaxPoint));
+  u.uSizeCap.value = Math.min(gpuMaxPoint, Math.max(u.uMaxSize.value, hPx * DOT_MAX_VIEW * FOCUS.BOOST));
+}
+
+// Gli aloni luminosi sulle ancore sono stati tolti: la funzione resta vuota
+// perché loadScene la chiama ancora (così si unisce senza conflitti con il branch audio).
+function disposeAnchorMarkers() {}
 
 function disposeCloud() {
   if (!currentCloudPoints) return;
@@ -230,66 +312,7 @@ function disposeCloud() {
   currentCloudPoints = null;
 }
 
-function createAnchorGlowTexture() {
-  const size = 64;
-  const cv = document.createElement('canvas');
-  cv.width = size; cv.height = size;
-  const ctx = cv.getContext('2d');
-  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  g.addColorStop(0.0, 'rgba(255, 246, 220, 0.95)');
-  g.addColorStop(0.22, 'rgba(255, 214, 140, 0.55)');
-  g.addColorStop(0.55, 'rgba(255, 185, 100, 0.14)');
-  g.addColorStop(1.0, 'rgba(255, 185, 100, 0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(cv);
-  return tex;
-}
-const anchorGlowTex = createAnchorGlowTexture();
-
-function disposeAnchorMarkers() {
-  for (const m of anchorMarkers) {
-    scene.remove(m.sprite);
-    m.sprite.material.dispose();
-  }
-  anchorMarkers = [];
-}
-
-function buildAnchorMarkers(anchors = []) {
-  disposeAnchorMarkers();
-  anchors.forEach((a, idx) => {
-    const mat = new THREE.SpriteMaterial({
-      map: anchorGlowTex,
-      color: 0xffd996,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.position.set(a.pos[0], a.pos[1] - 0.15, a.pos[2]);
-    sprite.scale.set(0.45, 0.45, 1);
-    sprite.visible = showAnchors;
-    scene.add(sprite);
-    anchorMarkers.push({ id: a.id, phase: idx * 1.6, sprite, baseY: a.pos[1] - 0.15 });
-  });
-}
-
-function updateAnchorMarkers(elapsed) {
-  if (!anchorMarkers.length) return;
-  const weights = getAnchorWeights();
-  const wMap = new Map(weights.map(x => [x.id, x.w]));
-  for (const m of anchorMarkers) {
-    m.sprite.visible = showAnchors;
-    if (!showAnchors) continue;
-    const w = wMap.get(m.id) || 0;
-    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 1.4 + m.phase);
-    const s = 0.38 + pulse * 0.09 + w * 0.28;
-    m.sprite.scale.set(s, s, 1);
-    m.sprite.position.y = m.baseY + Math.sin(elapsed * 0.9 + m.phase) * 0.04;
-    m.sprite.material.opacity = 0.28 + pulse * 0.12 + w * 0.48;
-  }
-}
+// Le ancore non si disegnano nello spazio 3D: si vedono solo sulla minimappa.
 
 function addCloud(geometry) {
   disposeCloud();
@@ -352,7 +375,7 @@ function meshArea(mesh) {
   return area;
 }
 
-async function meshToPoints(root, pointBudget, onProgress, isCancelled) {
+async function meshToPoints(root, onProgress, isCancelled) {
   const meshes = [];
   root.updateMatrixWorld(true);
   root.traverse(o => {
@@ -365,10 +388,10 @@ async function meshToPoints(root, pointBudget, onProgress, isCancelled) {
   if (!meshes.length) throw new Error('nessuna mesh nel file');
   const areas = meshes.map(meshArea);
   const totalArea = areas.reduce((s, x) => s + x, 0);
-  const minPts = Math.min(MIN_POINTS, pointBudget);
+  // numero di punti calcolato dalla superficie del modello, tra MIN_POINTS e MAX_POINTS
   const TOTAL = totalArea > 1e-6
-    ? Math.round(Math.min(pointBudget, Math.max(minPts, totalArea * POINTS_PER_M2)))
-    : pointBudget;
+    ? Math.round(Math.min(MAX_POINTS, Math.max(MIN_POINTS, totalArea * POINTS_PER_M2)))
+    : MIN_POINTS;
   const counts = totalArea > 1e-6
     ? areas.map(a => Math.round(TOTAL * a / totalArea))
     : meshes.map(() => Math.max(1, Math.round(TOTAL / meshes.length)));
@@ -426,6 +449,7 @@ async function meshToPoints(root, pointBudget, onProgress, isCancelled) {
     col: k === total ? col : col.subarray(0, k * 3),
     nor: k === total ? nor : nor.subarray(0, k * 3),
     count: k,
+    area: totalArea,
   };
 }
 
@@ -443,7 +467,7 @@ function makeDemoCloud() {
     const l = 0.3 + Math.random() * 0.25;
     pos.set([x, y, z], i * 3); nor.set([nx, ny, nz], i * 3); col.set([l, l * 0.95, l * 0.9], i * 3);
   }
-  return { pos, col, nor, count: N };
+  return { pos, col, nor, count: N, area: 2 * (W * H + D * H + W * D) };
 }
 
 function loadGLB(url, onProgress) {
@@ -461,6 +485,11 @@ async function loadScene(source = currentSource) {
 
   if (controls.isLocked) controls.unlock();
   modelLoaded = false;
+  focus = null;
+  dotMaterial.uniforms.uFocusAmt.value = 0;
+  disposeDetail();
+  detailSampler?.dispose();
+  detailSampler = null;
   world = null;
   musicState = null;
   musicGeneration++;
@@ -474,6 +503,7 @@ async function loadScene(source = currentSource) {
 
   let cloud;
   let usedDemo = false;
+  let gltfRoot = null;              // la mesh resta in memoria fino al riconoscimento degli oggetti
   try {
     if (!source.isBlob) {
       setStatus(`Verifico ${source.name}...`);
@@ -492,12 +522,11 @@ async function loadScene(source = currentSource) {
     gltf.scene.updateMatrixWorld(true);
     cloud = await meshToPoints(
       gltf.scene,
-      maxPoints,
       f => setStatus(`Preparo i punti... ${Math.round(f * 100)}%`),
       isCancelled,
     );
-    disposeGltfScene(gltf.scene);
-    if (isCancelled() || !cloud) return;
+    if (isCancelled() || !cloud) { disposeGltfScene(gltf.scene); return; }
+    gltfRoot = gltf.scene;
   } catch (err) {
     if (isCancelled()) return;
     console.error(err);
@@ -508,14 +537,50 @@ async function loadScene(source = currentSource) {
 
   setStatus('Analizzo lo spazio...');
   await nextFrame();
-  if (isCancelled()) return;
+  if (isCancelled()) { disposeGltfScene(gltfRoot); return; }
   world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
+
+  // distanza media tra i punti (in metri, dopo l'eventuale cambio di scala dell'analisi)
+  pointSpacing = cloud.area > 0 && cloud.count > 0
+    ? Math.sqrt(cloud.area / cloud.count) * world.scale
+    : 0.02;
+  updateDotSize();
+
+  // COSA sono gli oggetti: la rete dà un nome a quelli che riconosce e le ancore si scelgono di nuovo
+  if (gltfRoot && DETECT_OBJECTS) {
+    try {
+      const { detectObjects } = await import('./detect.js');
+      const res = await detectObjects({
+        renderer, gltfRoot, world, canStand, skipNames: SKIP_NAMES,
+        onProgress: (f, msg) => { if (msg) setStatus(msg); },
+        isCancelled,
+        keepViews: DEBUG_DETECT,
+      });
+      if (res) {
+        if (res.labeled) reselectAnchors(world);
+        world.detection = res;
+        if (DEBUG_DETECT) window.rememberingDetect = res;
+        console.log('Riconoscimento oggetti:', {
+          viste: res.views, riquadri: res.detections, etichettati: res.labeled, ms: res.ms,
+          oggetti: world.objects.filter(o => o.label).map(o => `${o.labelIt} (${o.labelScore.toFixed(2)})`),
+        });
+      }
+    } catch (err) {
+      console.warn('Riconoscimento oggetti non disponibile, uso solo la geometria:', err);
+    }
+  }
+  // la mesh resta in memoria (solo lato CPU) per i punti fitti della messa a fuoco
+  if (gltfRoot && !isCancelled()) detailSampler = createDetailSampler(gltfRoot, { scale: world.scale, skip: SKIP_NAMES });
+  disposeGltfScene(gltfRoot);
+  gltfRoot = null;
+  if (isCancelled()) return;
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(cloud.pos, 3));
   g.setAttribute('color', new THREE.BufferAttribute(cloud.col, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(cloud.nor, 3));
   addCloud(g);
+  focus = createFocus(world, cloud);
 
   // adatta nebbia, partenza e mappa a questo modello
   const dg = world.diag;
@@ -525,7 +590,6 @@ async function loadScene(source = currentSource) {
   camera.position.set(world.start.x, eyeY, world.start.z);
   camera.rotation.set(0, world.start.yaw, 0);
   buildMinimap();
-  buildAnchorMarkers(world.anchors);
   ui.setAnchors(world.anchors);
   moodTimer = 1;
   modelLoaded = true;
@@ -551,6 +615,7 @@ async function loadScene(source = currentSource) {
     partenza: world.start,
     punti: cloud.count,
     spaceFeatures: world.spaceFeatures,
+    oggetti: world.objects,
     anchors: world.anchors,
   });
 }
@@ -575,9 +640,14 @@ function buildMinimap() {
   cv.width = grid.nx; cv.height = grid.nz;
   const cx = cv.getContext('2d');
   const img = cx.createImageData(grid.nx, grid.nz);
+  // gli oggetti che ospitano una sorgente sonora si colorano di caldo sulla mappa
+  const soundObjects = new Set((world.anchors || []).filter(a => a.object).map(a => a.object.id));
   for (let k = 0; k < grid.nx * grid.nz; k++) {
     let r = 0, g = 0, b = 0, a = 0;
-    if (grid.obst[k]) {
+    const obj = grid.objLabel ? grid.objLabel[k] : -1;
+    if (obj >= 0 && soundObjects.has(obj)) {
+      r = 255; g = 196; b = 110; a = 210;
+    } else if (grid.obst[k]) {
       r = 255; g = 245; b = 230; a = 150;
     } else if (grid.walk[k]) {
       r = 255; g = 255; b = 255; a = 28;
@@ -645,13 +715,8 @@ const clearKeys = () => { for (const k of Object.keys(keys)) keys[k] = false; };
 
 const ui = initUI({
   initialModel: INITIAL_MODEL,
-  initialQuality: 'medium',
   onSelectModel(source) {
     loadScene(source);
-  },
-  onChangeQuality(newMaxPoints) {
-    maxPoints = newMaxPoints;
-    loadScene(currentSource);
   },
   async onRegenerate() {
     if (!modelLoaded || !world) return;
@@ -672,7 +737,6 @@ const ui = initUI({
     refreshServerStatus();
   },
 });
-maxPoints = ui.getMaxPoints();
 
 // Stato del server audio nel pannello (riprova finché non risponde)
 let serverTimer = null;
@@ -717,15 +781,17 @@ addEventListener('keydown', e => {
     debug.textContent = isMuted ? 'Audio spento' : 'Audio acceso';
   }
   if (e.code === 'KeyM') minimap.style.display = minimap.style.display === 'none' ? 'block' : 'none';
-  if (e.code === 'KeyH') {
-    showAnchors = !showAnchors;
-    debug.textContent = showAnchors ? 'Aloni ancore 3D visibili' : 'Aloni ancore 3D nascosti';
+  if (e.code === 'KeyG') {
+    focusOn = !focusOn;
+    debug.textContent = focusOn ? 'Messa a fuoco attiva' : 'Messa a fuoco spenta';
   }
   if (e.code === 'KeyF') dotMaterial.uniforms.uFogAmt.value = dotMaterial.uniforms.uFogAmt.value > 0 ? 0 : 0.85;
   if (e.code === 'KeyZ' || e.code === 'KeyX') {
-    dotSize = e.code === 'KeyZ' ? Math.max(4, dotSize - 2) : Math.min(60, dotSize + 2);
-    dotMaterial.uniforms.uSize.value = dotSize * PR;
-    debug.textContent = 'Pallini: ' + dotSize;
+    const f = e.code === 'KeyZ' ? 1 / DOT_SCALE_STEP : DOT_SCALE_STEP;
+    dotScale = THREE.MathUtils.clamp(dotScale * f, DOT_SCALE_MIN, DOT_SCALE_MAX);
+    updateDotSize();
+    const pct = Math.round((Math.log(dotScale / DOT_SCALE_MIN) / Math.log(DOT_SCALE_MAX / DOT_SCALE_MIN)) * 100);
+    debug.textContent = `Pallini: ${pct}%`;
   }
 });
 addEventListener('keyup', e => (keys[e.code] = false));
@@ -780,7 +846,7 @@ async function generateMusic() {
     try { await unlockAudio(); } catch { /* il contesto audio partirà al prossimo click */ }
     const views = captureViews({
       renderer, scene, material: dotMaterial, world, eyeY,
-      hide: anchorMarkers.map(m => m.sprite),
+      hide: detailPoints ? [detailPoints] : [],
     });
     if (gen !== musicGeneration || loadGen !== loadGeneration) return;
     const state = await startSession({
@@ -903,10 +969,96 @@ function updateDotPulse(dt) {
 }
 
 // =====================================================================
+//  MESSA A FUOCO: segue lo sguardo e aggiorna lo shader
+// =====================================================================
+const DETAIL_DOT_SCALE = 1.7;      // i punti fitti si toccano quasi: la superficie sembra continua
+const DETAIL_BASE_SIZE = 0.15;     // quando ci sono i punti fitti, i pallini normali nella zona si rimpiccioliscono così
+const DETAIL_FADE = 0.4;           // secondi per il passaggio ai punti fitti
+const detailMaterial = dotMaterial.clone();
+// clone() copia i valori: i parametri del movimento come aria devono invece essere gli
+// stessi oggetti, così anche i punti fitti della messa a fuoco si muovono con gli altri.
+for (const name of ['uTime', 'uMotion', 'uAnchorCount', 'uAnchor', 'uPulse', 'uFrontAge', 'uFrontHit',
+  'uBody', 'uBodyY', 'uBodyR', 'uCam', 'uCamVel']) {
+  detailMaterial.uniforms[name] = dotMaterial.uniforms[name];
+}
+detailMaterial.uniforms.uDetailLayer.value = 1;
+
+function disposeDetail() {
+  if (detailPoints) {
+    scene.remove(detailPoints);
+    detailPoints.geometry.dispose();
+    detailPoints = null;
+  }
+  detailJob = null;
+  detailAmt = 0;
+}
+
+async function buildDetail(region) {
+  const job = { key: region.key, c: region.c.slice() };
+  detailJob = job;
+  const loadGen = loadGeneration;
+  const cancelled = () => detailJob !== job || loadGen !== loadGeneration;
+  const res = await detailSampler.sample({ c: region.c, h: region.h, r: region.r, soft: FOCUS.SOFT }, cancelled);
+  if (cancelled() || !res) { if (!cancelled()) job.failed = true; return; }
+  if (detailPoints) { scene.remove(detailPoints); detailPoints.geometry.dispose(); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(res.pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(res.col, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(res.nor, 3));
+  detailPoints = new THREE.Points(g, detailMaterial);
+  detailPoints.frustumCulled = false;
+  detailPoints.userData = { key: job.key, spacing: res.spacing };
+  scene.add(detailPoints);
+  job.ready = true;
+}
+
+const SHARED_UNIFORMS = ['uFogNear', 'uFogFar', 'uFogAmt', 'uContrast', 'uFocusR', 'uFocusSoft', 'uFocusDim', 'uSizeCap'];
+const focusDir = new THREE.Vector3();
+function updateFocus(dt) {
+  if (!focus || !modelLoaded) return;
+  camera.getWorldDirection(focusDir);
+  const { level, region, engaged } = focus.update(dt, camera.position, focusDir, focusOn);
+  const u = dotMaterial.uniforms;
+  if (region) {
+    u.uFocusC.value.fromArray(region.c);
+    u.uFocusH.value.fromArray(region.h);
+    u.uFocusR.value = region.r;
+  }
+
+  // punti fitti: si preparano quando lo sguardo si ferma, si buttano quando la zona cambia
+  if (detailSampler && region && engaged) {
+    const moved = detailJob && Math.hypot(region.c[0] - detailJob.c[0], region.c[1] - detailJob.c[1], region.c[2] - detailJob.c[2]);
+    if (!detailJob || detailJob.key !== region.key || (region.key === 'spot' && moved > 0.25 && detailJob.ready)) {
+      if (detailJob?.key !== region.key) { disposeDetail(); }
+      buildDetail(region);
+    }
+  } else if (detailJob && (!region || detailJob.key !== region.key) && level < 0.01) {
+    disposeDetail();
+  }
+  const ready = !!detailJob?.ready && !!detailPoints;
+  detailAmt = ready && level > 0.01 ? Math.min(1, detailAmt + dt / DETAIL_FADE) : (ready ? detailAmt : 0);
+
+  u.uFocusAmt.value = level;
+  u.uFocusBoost.value = THREE.MathUtils.lerp(FOCUS.BOOST, DETAIL_BASE_SIZE, detailAmt);
+
+  if (detailPoints) {
+    const du = detailMaterial.uniforms;
+    for (const k of SHARED_UNIFORMS) du[k].value = u[k].value;
+    du.uFocusC.value.copy(u.uFocusC.value);
+    du.uFocusH.value.copy(u.uFocusH.value);
+    du.uFocusAmt.value = level * detailAmt;
+    const focalPx = renderer.domElement.height / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    du.uSize.value = DETAIL_DOT_SCALE * detailPoints.userData.spacing * focalPx;
+    du.uMinSize.value = 1;
+    du.uMaxSize.value = u.uSizeCap.value;
+  }
+}
+
+// =====================================================================
 //  LOOP
 // =====================================================================
 const clock = new THREE.Clock();
-let elapsed = 0;
+let elapsed = 0;                      // secondi dall'avvio: fa oscillare i pallini (uTime)
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.1);
@@ -918,7 +1070,7 @@ function animate() {
   }
   updateMusic(dt);
   updateDotPulse(dt);
-  updateAnchorMarkers(elapsed);
+  updateFocus(dt);
   drawMinimap();
   renderer.render(scene, camera);
 }
@@ -931,4 +1083,5 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  updateDotSize();
 });
