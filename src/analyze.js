@@ -6,6 +6,7 @@
 //  - dove si può camminare (mappa dall'alto) e dove ci sono muri e mobili
 //  - il punto di partenza e la direzione verso cui guardare
 //  - i colori di ogni zona (servono per la mappa e per la musica)
+//  - gli oggetti (mobili, arredi) e quanto sono rilevanti: le sorgenti sonore vanno su di loro
 //  Non usa three.js: lavora solo su array, così si può testare da solo.
 // =====================================================================
 
@@ -70,11 +71,19 @@ export function analyzeCloud(cloud, opts = {}) {
   const sr = new Float32Array(N), sg = new Float32Array(N), sb = new Float32Array(N);
   const fr = new Float32Array(N), fg = new Float32Array(N), fb = new Float32Array(N);
   const snx = new Float32Array(N), sny = new Float32Array(N), snz = new Float32Array(N);
+  // fascia alta (sopra i mobili, sotto il soffitto): un muro ha punti anche lì, un mobile no
+  const highLo = bandHi + 0.1, highHi = ceilY - 0.2;
+  const high = new Uint32Array(N);
+  // altezza del punto più alto di ogni cella (entro 2.2 m dal pavimento, così le lampade appese contano poco)
+  const top = new Float32Array(N).fill(-Infinity);
+  const topLimit = floorY + Math.min(2.2, roomH - 0.25);
   for (let i = 0; i < count; i++) {
     const y = pos[i * 3 + 1];
     if (y < floorY - 0.5 || y > ceilY) continue;
     const ix = Math.floor((pos[i * 3] - x0) / cell), iz = Math.floor((pos[i * 3 + 2] - z0) / cell);
     const k = iz * nx + ix;
+    if (y >= highLo && y <= highHi) high[k]++;
+    if (y > floorY + 0.1 && y < topLimit && y > top[k]) top[k] = y;
     if (y >= bandLo && y <= bandHi) {
       occ[k]++; slices[k] |= 1 << Math.min(3, Math.floor((y - bandLo) / sliceH));
       sr[k] += col[i * 3]; sg[k] += col[i * 3 + 1]; sb[k] += col[i * 3 + 2];
@@ -178,9 +187,10 @@ export function analyzeCloud(cloud, opts = {}) {
   const width = maxX - minX, depth = maxZ - minZ;
   const walkArea = nw * cell * cell;
   const volume = walkArea > 1 ? walkArea * roomH : Math.max(10, width * depth * roomH * 0.5);
-  const { spaceFeatures, anchors } = extractSpaceAndAnchors({
+  const { spaceFeatures, anchors, objects } = extractSpaceAndAnchors({
     grid, dist, eye, roomH, width, depth, walkArea, volume, diag,
     startX, startZ,
+    objInput: { high, top, floorY, highBand: highHi - highLo, occBand: bandHi - bandLo, floorMask },
   });
 
   return {
@@ -191,6 +201,7 @@ export function analyzeCloud(cloud, opts = {}) {
     grid,
     spaceFeatures,
     anchors,
+    objects,
   };
 }
 
@@ -404,6 +415,194 @@ export function moodAt(grid, x, z, radius = 3) {
 }
 
 // =====================================================================
+//  OGGETTI RILEVANTI (versione geometrica, senza reti neurali)
+//  Sulla griglia vista dall'alto separa i mobili dai muri:
+//   - un muro ha punti anche nella fascia alta (fino al soffitto), un mobile no
+//  Le celle dei mobili vicine tra loro formano un oggetto. Per ogni oggetto
+//  calcola posizione, altezza, colore e un punteggio di rilevanza:
+//   grande, alto, di un colore diverso dal resto della stanza, ricco di forme.
+//  Restano solo gli oggetti che si possono raggiungere a piedi.
+// =====================================================================
+const OBJ_MIN_AREA = 0.12;    // m²: sotto è rumore o un oggetto troppo piccolo per la griglia
+const OBJ_MAX_AREA = 18;      // m²: sopra è quasi sempre un pezzo di muro o di scansione esterna
+const WALL_HIGH_RATIO = 0.3;  // densità nella fascia alta rispetto a quella bassa oltre cui la cella è muro
+const OBJ_REACH = 1.0;        // m: distanza massima dal pavimento raggiungibile
+
+export function findObjects(grid, { high, top, floorY, highBand, occBand, reach, floorMask }) {
+  const { cell, x0, z0, nx, nz, obst, occ, rgb, meanNor } = grid;
+  const N = nx * nz;
+
+  // 1. mobili = ostacoli che non salgono fino al soffitto
+  const furn = new Uint8Array(N);
+  const testWalls = highBand > 0.3;
+  for (let k = 0; k < N; k++) {
+    if (!obst[k]) continue;
+    const ratio = testWalls ? (high[k] / highBand) / Math.max(1e-6, occ[k] / occBand) : 0;
+    furn[k] = ratio < WALL_HIGH_RATIO ? 1 : 0;
+  }
+
+  // 2. vicino al pavimento raggiungibile (entro OBJ_REACH)
+  const nearReach = dilate(reach, nx, nz, Math.max(1, Math.round(OBJ_REACH / cell)));
+
+  // 3. gruppi di celle collegate (8 vicini)
+  const label = new Int32Array(N).fill(-1);
+  const groups = [];
+  const stack = [];
+  for (let s = 0; s < N; s++) {
+    if (!furn[s] || label[s] >= 0) continue;
+    const id = groups.length;
+    const cells = [];
+    let touchesBorder = false, near = false;
+    label[s] = id; stack.push(s);
+    while (stack.length) {
+      const k = stack.pop();
+      cells.push(k);
+      const ix = k % nx, iz = (k - ix) / nx;
+      if (ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1) touchesBorder = true;
+      if (nearReach[k]) near = true;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dz) continue;
+        const jx = ix + dx, jz = iz + dz;
+        if (jx < 0 || jz < 0 || jx >= nx || jz >= nz) continue;
+        const j = jz * nx + jx;
+        if (furn[j] && label[j] < 0) { label[j] = id; stack.push(j); }
+      }
+    }
+    groups.push({ cells, touchesBorder, near });
+  }
+
+  // colore medio di tutti gli ostacoli raggiungibili: serve a capire chi "spicca"
+  let gR = 0, gG = 0, gB = 0, gW = 0;
+  for (let k = 0; k < N; k++) {
+    if (!obst[k] || !nearReach[k]) continue;
+    gR += rgb[k * 3] * occ[k]; gG += rgb[k * 3 + 1] * occ[k]; gB += rgb[k * 3 + 2] * occ[k]; gW += occ[k];
+  }
+  if (gW > 0) { gR /= gW; gG /= gW; gB /= gW; } else { gR = gG = gB = 0.5; }
+  const gL = lightness(gR, gG, gB);
+
+  const cellArea = cell * cell;
+  const objects = [];
+  groups.forEach((g, id) => {
+    const area = g.cells.length * cellArea;
+    if (!g.near || g.touchesBorder || g.cells.length < 2 || area < OBJ_MIN_AREA || area > OBJ_MAX_AREA
+        || looksLikeWall(g.cells, { nx, nz, cell, obst, furn, floorMask })) {
+      for (const k of g.cells) label[k] = -1;
+      return;
+    }
+    let w = 0, cx = 0, cz = 0, R = 0, G = 0, B = 0, mx = 0, my = 0, mz = 0;
+    let ixMin = Infinity, ixMax = -Infinity, izMin = Infinity, izMax = -Infinity;
+    const tops = [];
+    for (const k of g.cells) {
+      const ix = k % nx, iz = (k - ix) / nx;
+      const o = occ[k];
+      w += o;
+      cx += (ix + 0.5) * o; cz += (iz + 0.5) * o;
+      R += rgb[k * 3] * o; G += rgb[k * 3 + 1] * o; B += rgb[k * 3 + 2] * o;
+      mx += meanNor[k * 3] * o; my += meanNor[k * 3 + 1] * o; mz += meanNor[k * 3 + 2] * o;
+      if (top[k] > -Infinity) tops.push(top[k]);
+      ixMin = Math.min(ixMin, ix); ixMax = Math.max(ixMax, ix);
+      izMin = Math.min(izMin, iz); izMax = Math.max(izMax, iz);
+    }
+    cx /= w; cz /= w; R /= w; G /= w; B /= w;
+    tops.sort((a, b) => a - b);
+    // 80° percentile: l'altezza "vera" del mobile, senza farsi ingannare da qualche punto isolato
+    const topY = tops.length ? tops[Math.floor(tops.length * 0.8)] : floorY + 0.8;
+    const height = Math.max(0.1, topY - floorY);
+
+    const L = lightness(R, G, B);
+    const mxC = Math.max(R, G, B), mnC = Math.min(R, G, B);
+    const sat = mxC > 1e-5 ? (mxC - mnC) / mxC : 0;
+    const colorDist = Math.hypot(R - gR, G - gG, B - gB);
+    const contrast = clamp(colorDist / 0.25 * 0.7 + Math.abs(L - gL) / 0.3 * 0.3, 0, 1);
+    const shape = clamp((1 - Math.hypot(mx, my, mz) / w) * 1.6, 0, 1);   // tante normali diverse = forma ricca
+
+    const sizeS = clamp(Math.log(area / OBJ_MIN_AREA) / Math.log(4 / OBJ_MIN_AREA), 0, 1)
+      * (area > 8 ? clamp(1 - (area - 8) / 10, 0.3, 1) : 1);           // i blocchi enormi valgono meno
+    const heightS = clamp((height - 0.3) / 1.3, 0, 1);
+    const relevance = 0.35 * sizeS + 0.2 * heightS + 0.3 * contrast + 0.15 * shape;
+
+    // cella libera più vicina al centro: da lì si "sta davanti" all'oggetto
+    const cix = Math.floor(cx), ciz = Math.floor(cz);
+    let access = -1, bestD = Infinity;
+    const rr = Math.ceil(Math.max(ixMax - ixMin, izMax - izMin) / 2) + Math.round(OBJ_REACH / cell) + 1;
+    for (let dz = -rr; dz <= rr; dz++) for (let dx = -rr; dx <= rr; dx++) {
+      const jx = cix + dx, jz = ciz + dz;
+      if (jx < 0 || jz < 0 || jx >= nx || jz >= nz) continue;
+      const j = jz * nx + jx;
+      if (!reach[j]) continue;
+      const d = dx * dx + dz * dz;
+      if (d < bestD) { bestD = d; access = j; }
+    }
+    if (access < 0) { for (const k of g.cells) label[k] = -1; return; }
+
+    objects.push({
+      id: objects.length,
+      label: id,
+      x: x0 + cx * cell,
+      z: z0 + cz * cell,
+      top: topY,
+      height,
+      area,
+      size: [(ixMax - ixMin + 1) * cell, (izMax - izMin + 1) * cell],
+      color: [R, G, B],
+      sat,
+      contrast,
+      shape,
+      relevance,
+      access,
+    });
+  });
+
+  // etichette compatte: grid.objLabel[k] = indice in objects (o -1)
+  const remap = new Map(objects.map((o, i) => [o.label, i]));
+  for (let k = 0; k < N; k++) label[k] = label[k] >= 0 && remap.has(label[k]) ? remap.get(label[k]) : -1;
+  for (const o of objects) delete o.label;
+  objects.sort((a, b) => b.relevance - a.relevance);
+  const order = new Map(objects.map((o, i) => [o.id, i]));
+  for (let k = 0; k < N; k++) if (label[k] >= 0) label[k] = order.get(label[k]);
+  objects.forEach((o, i) => { o.id = i; });
+  grid.objLabel = label;
+  return objects;
+}
+
+// Pezzi di muro scambiati per mobili (sotto una finestra, muretti bassi):
+//  - confinano con l'esterno (né pavimento né ostacolo) per buona parte del contorno, oppure
+//  - sono strisce sottili appoggiate per quasi tutta la lunghezza a un muro
+function looksLikeWall(cells, { nx, nz, cell, obst, furn, floorMask }) {
+  let outside = 0, wallSide = 0, sx = 0, sz = 0, sxx = 0, szz = 0, sxz = 0;
+  for (const k of cells) {
+    const ix = k % nx, iz = (k - ix) / nx;
+    sx += ix; sz += iz; sxx += ix * ix; szz += iz * iz; sxz += ix * iz;
+    let out = false, wall = false;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const jx = ix + dx, jz = iz + dz;
+      if (jx < 0 || jz < 0 || jx >= nx || jz >= nz) { out = true; continue; }
+      const j = jz * nx + jx;
+      if (!obst[j] && !floorMask[j]) out = true;
+      else if (obst[j] && !furn[j]) wall = true;
+    }
+    if (out) outside++;
+    if (wall) wallSide++;
+  }
+  const n = cells.length;
+  if (outside / n > 0.25) return true;
+  // spessore: lato corto dell'ellisse che contiene le celle (analisi delle componenti principali)
+  const mx = sx / n, mz = sz / n;
+  const cxx = sxx / n - mx * mx, czz = szz / n - mz * mz, cxz = sxz / n - mx * mz;
+  const tr = cxx + czz, det = cxx * czz - cxz * cxz;
+  const minorVar = Math.max(0, tr / 2 - Math.sqrt(Math.max(0, tr * tr / 4 - det)));
+  const thickness = (Math.sqrt(minorVar) * 3.46 + 1) * cell;   // larghezza di una striscia uniforme
+  return thickness < 0.55 && wallSide / n > 0.5;
+}
+
+function describeObject(o) {
+  const size = o.area < 0.6 ? 'piccolo oggetto' : o.area < 2.5 ? 'oggetto' : 'grande arredo';
+  const h = o.height > 1.3 ? ' alto' : o.height < 0.6 ? ' basso' : '';
+  const c = o.contrast > 0.6 ? (o.sat > 0.35 ? ' dai colori vivi' : ' che spicca') : '';
+  return `${size}${h}${c}`;
+}
+
+// =====================================================================
 //  FEATURE GLOBALI E SELEZIONE AUTOMATICA DI 2-4 ANCORE SPAZIALI
 //  Sceglie punti camminabili ben distanziati e percettivamente distinti
 //  (luce, calore, saturazione, apertura, dettaglio), in modo deterministico.
@@ -424,7 +623,7 @@ function moodDistance(a, b) {
   );
 }
 
-function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea, volume, diag, startX, startZ }) {
+function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea, volume, diag, startX, startZ, objInput }) {
   const { cell, x0, z0, nx, nz, walk } = grid;
   const startK = Math.floor((startZ - z0) / cell) * nx + Math.floor((startX - x0) / cell);
   const reach = reachableFrom(walk, nx, nz, startK);
@@ -536,38 +735,28 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
   // Numero target di ancore (2-4) proporzionale alla superficie interna camminabile
   const targetCount = insideArea < 20 || roomDiag < 8 ? 2 : insideArea < 70 ? 3 : 4;
   const minSep = Math.max(Math.min(2.0, roomDiag * 0.3), roomDiag * 0.18);
-  const selected = [];
 
-  // Ancora 1: punto con maggiore carattere locale, preferibilmente non coincidente col punto di partenza
-  let first = pool[0], bestFirst = -Infinity;
-  for (const c of pool) {
-    const dStart = Math.hypot(c.x - startX, c.z - startZ) / Math.max(1, roomDiag);
-    const contrast = moodDistance(c.features, avg);
-    const score = contrast * 0.65 + Math.min(dStart, 0.6) * 0.55 + Math.min(c.clearance, 1.5) * 0.08;
-    if (score > bestFirst) { bestFirst = score; first = c; }
+  // ---- OGGETTI: le sorgenti vanno sopra gli oggetti rilevanti, se ce ne sono abbastanza ----
+  const objects = objInput ? findObjects(grid, { ...objInput, reach }) : [];
+  const objCandidates = [];
+  for (const o of objects) {
+    const aix = o.access % nx, aiz = (o.access - aix) / nx;
+    const enclosed = enclosure(grid, aix, aiz);
+    if (enclosed < ENCLOSED_MIN) continue;   // oggetti fuori dalla stanza (terrazzi, strada)
+    objCandidates.push({
+      x: o.x, z: o.z,
+      clearance: 1.5,
+      reachable: true,
+      enclosed,
+      relevance: o.relevance,
+      object: o,
+      features: moodAt(grid, o.x, o.z, sampleRadius),
+    });
   }
-  selected.push(first);
-
-  // Ancore 2..N: farthest-point sampling combinato (distanza spaziale + contrasto atmosferico)
-  while (selected.length < targetCount && pool.length > selected.length) {
-    let best = null, bestScore = -Infinity, bestMinD = 0;
-    for (const c of pool) {
-      let minD = Infinity, minF = Infinity;
-      for (const s of selected) {
-        const d = Math.hypot(c.x - s.x, c.z - s.z);
-        if (d < minD) minD = d;
-        const fd = moodDistance(c.features, s.features);
-        if (fd < minF) minF = fd;
-      }
-      if (minD < 0.25) continue;
-      const spatialNorm = minD / Math.max(1, roomDiag);
-      const score = spatialNorm * 0.72 + minF * 0.28 + Math.min(c.clearance, 1.5) * 0.04;
-      if (score > bestScore) { bestScore = score; best = c; bestMinD = minD; }
-    }
-    if (!best) break;
-    if (selected.length >= 2 && bestMinD < minSep) break;
-    selected.push(best);
-  }
+  const useObjects = objCandidates.length >= 2;
+  const selected = useObjects
+    ? pickAnchors(objCandidates, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode: true })
+    : pickAnchors(pool, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode: false });
 
   // Calcola raggio d'azione proporzionato alla distanza verso l'ancora vicina
   const anchors = selected.map((a, idx) => {
@@ -579,12 +768,23 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
     }
     // raggio d'azione proporzionato alla stanza: in una stanza piccola non deve "sentirsi" da fuori
     const radius = clamp(nearest * 0.72, Math.min(3.2, Math.max(2.0, roomDiag * 0.45)), Math.max(4.5, roomDiag * 0.42));
+    const o = a.object;
+    // la sorgente sta sulla superficie superiore dell'oggetto (mai sopra l'altezza degli occhi)
+    const y = o ? clamp(o.top, o.top - o.height + 0.4, eye + 0.2) : eye;
     return {
       id: `a${idx + 1}`,
-      title: describeZone(a.features),
-      pos: [+a.x.toFixed(2), +eye.toFixed(2), +a.z.toFixed(2)],
+      title: o ? `${describeZone(a.features)} · ${describeObject(o)}` : describeZone(a.features),
+      pos: [+a.x.toFixed(2), +y.toFixed(2), +a.z.toFixed(2)],
       radius: +radius.toFixed(2),
       inside: +a.enclosed.toFixed(2),
+      source: o ? 'object' : 'free',
+      object: o ? {
+        id: o.id,
+        area: +o.area.toFixed(2),
+        height: +o.height.toFixed(2),
+        size: o.size.map(v => +v.toFixed(2)),
+        relevance: +o.relevance.toFixed(3),
+      } : null,
       features: {
         bright: +a.features.bright.toFixed(3),
         warm: +a.features.warm.toFixed(3),
@@ -595,5 +795,50 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
     };
   });
 
-  return { spaceFeatures, anchors };
+  return { spaceFeatures, anchors, objects };
+}
+
+// Sceglie le ancore: la prima è la più caratteristica, le altre lontane dalle già scelte
+// e diverse come atmosfera. In modalità oggetti conta anche quanto l'oggetto è rilevante.
+function pickAnchors(pool, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode }) {
+  const selected = [];
+  if (!pool.length) return selected;
+  const rel = c => (objectMode ? c.relevance : 0);
+
+  // Ancora 1: punto con maggiore carattere locale, preferibilmente non coincidente col punto di partenza
+  let first = pool[0], bestFirst = -Infinity;
+  for (const c of pool) {
+    const dStart = Math.hypot(c.x - startX, c.z - startZ) / Math.max(1, roomDiag);
+    const contrast = moodDistance(c.features, avg);
+    const score = objectMode
+      ? rel(c) * 1.1 + contrast * 0.35 + Math.min(dStart, 0.6) * 0.3
+      : contrast * 0.65 + Math.min(dStart, 0.6) * 0.55 + Math.min(c.clearance, 1.5) * 0.08;
+    if (score > bestFirst) { bestFirst = score; first = c; }
+  }
+  selected.push(first);
+
+  // Ancore 2..N: farthest-point sampling combinato (distanza spaziale + contrasto atmosferico [+ rilevanza])
+  while (selected.length < targetCount && pool.length > selected.length) {
+    let best = null, bestScore = -Infinity, bestMinD = 0;
+    for (const c of pool) {
+      if (selected.includes(c)) continue;
+      let minD = Infinity, minF = Infinity;
+      for (const s of selected) {
+        const d = Math.hypot(c.x - s.x, c.z - s.z);
+        if (d < minD) minD = d;
+        const fd = moodDistance(c.features, s.features);
+        if (fd < minF) minF = fd;
+      }
+      if (minD < 0.25) continue;
+      const spatialNorm = minD / Math.max(1, roomDiag);
+      const score = objectMode
+        ? (minD < minSep ? -1 : 0) + spatialNorm * 0.5 + minF * 0.15 + rel(c) * 0.6
+        : spatialNorm * 0.72 + minF * 0.28 + Math.min(c.clearance, 1.5) * 0.04;
+      if (score > bestScore) { bestScore = score; best = c; bestMinD = minD; }
+    }
+    if (!best) break;
+    if (selected.length >= 2 && bestMinD < minSep) break;
+    selected.push(best);
+  }
+  return selected;
 }

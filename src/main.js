@@ -159,11 +159,13 @@ function buildAnchorMarkers(anchors = []) {
       blending: THREE.AdditiveBlending,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.position.set(a.pos[0], a.pos[1] - 0.15, a.pos[2]);
+    // se la sorgente è su un oggetto, il bagliore si appoggia appena sopra la sua superficie
+    const markerY = a.pos[1] + (a.source === 'object' ? 0.12 : -0.15);
+    sprite.position.set(a.pos[0], markerY, a.pos[2]);
     sprite.scale.set(0.45, 0.45, 1);
     sprite.visible = showAnchors;
     scene.add(sprite);
-    anchorMarkers.push({ id: a.id, phase: idx * 1.6, sprite, baseY: a.pos[1] - 0.15 });
+    anchorMarkers.push({ id: a.id, phase: idx * 1.6, sprite, baseY: markerY });
   });
 }
 
@@ -443,6 +445,7 @@ async function loadScene(source = currentSource) {
     punti: cloud.count,
     spaceFeatures: world.spaceFeatures,
     anchors: world.anchors,
+    oggetti: world.objects,
     profile: currentProfile,
   });
 }
@@ -467,9 +470,14 @@ function buildMinimap() {
   cv.width = grid.nx; cv.height = grid.nz;
   const cx = cv.getContext('2d');
   const img = cx.createImageData(grid.nx, grid.nz);
+  // gli oggetti che ospitano una sorgente sonora si colorano di caldo sulla mappa
+  const soundObjects = new Set((world.anchors || []).filter(a => a.object).map(a => a.object.id));
   for (let k = 0; k < grid.nx * grid.nz; k++) {
     let r = 0, g = 0, b = 0, a = 0;
-    if (grid.obst[k]) {
+    const obj = grid.objLabel ? grid.objLabel[k] : -1;
+    if (obj >= 0 && soundObjects.has(obj)) {
+      r = 255; g = 196; b = 110; a = 210;
+    } else if (grid.obst[k]) {
       r = 255; g = 245; b = 230; a = 150;
     } else if (grid.walk[k]) {
       r = 255; g = 255; b = 255; a = 28;
