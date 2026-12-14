@@ -1,0 +1,506 @@
+// =====================================================================
+//  CLIENT AUDIO LEGGERO (Web Audio API, nessuna sintesi nel browser)
+//  La musica è generata da Stable Audio 3 sul server (cartella server/).
+//  Il browser:
+//  - chiede al server una "radio" infinita per ogni ancora dello spazio;
+//  - scarica le clip pronte e le concatena con un crossfade;
+//  - spazializza ogni radio in 3D (PannerNode HRTF) nel punto dell'ancora;
+//  - mescola le radio in base a distanza e direzione dello sguardo
+//    (smoothing IIR dei pesi, come nel motore precedente).
+// =====================================================================
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// Indirizzo del server audio: ?server=http://ip:8787, oppure VITE_AUDIO_SERVER_URL,
+// altrimenti la stessa origine della pagina (server Python o proxy di Vite).
+const params = new URLSearchParams(location.search);
+const SERVER = (params.get('server') || import.meta.env?.VITE_AUDIO_SERVER_URL || '').replace(/\/+$/, '');
+const api = path => `${SERVER}${path}`;
+export const serverLabel = SERVER || location.origin;
+
+const POLL_MS = 1500;
+const SCHED_MS = 250;
+const LOOKAHEAD = 2.0;          // s: quando programmare la clip successiva
+const FIRST_FADE = 3.0;         // s: fade-in della prima clip di ogni ancora
+const PRESENCE = 0.12;          // le ancore lontane restano udibili, piano e ovattate
+const FAR_CUTOFF = 900;         // Hz, lontano
+const NEAR_CUTOFF = 16000;      // Hz, vicino
+
+let ctx = null;
+let master = null;
+let reverbSend = null;
+let convolver = null;
+let muted = false;
+let crossfade = 6;
+
+let session = null;             // { id, onState, pollTimer, failures, lastState }
+const channels = new Map();     // anchorId -> canale audio
+let schedTimer = null;
+let rampTimer = 0;
+
+// ---------------------------------------------------------------- server
+async function fetchJSON(path, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(api(path), {
+      ...options,
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const d = (await res.json()).detail;
+        detail = Array.isArray(d) ? d.map(x => `${(x.loc || []).join('.')}: ${x.msg}`).join('; ') : (d || '');
+      } catch { /* ignore */ }
+      const err = new Error(detail || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function checkServer() {
+  try {
+    return await fetchJSON('/api/health', { cache: 'no-store' }, 4000);
+  } catch (err) {
+    return { ok: false, unreachable: true, error: err.name === 'AbortError' ? 'timeout' : err.message };
+  }
+}
+
+function stopRemote(id) {
+  if (!id) return;
+  const url = api(`/api/sessions/${id}/stop`);
+  try {
+    if (navigator.sendBeacon && navigator.sendBeacon(url, '')) return;
+  } catch { /* ignore */ }
+  fetch(url, { method: 'POST', keepalive: true }).catch(() => {});
+}
+addEventListener('pagehide', () => stopRemote(session?.id));
+
+// ----------------------------------------------------------- grafo audio
+function makeImpulse(seconds) {
+  const rate = ctx.sampleRate;
+  const len = Math.max(1, Math.floor(rate * seconds));
+  const buf = ctx.createBuffer(2, len, rate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2);
+  }
+  return buf;
+}
+
+function ensureContext() {
+  if (ctx) return ctx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  ctx = new AC({ latencyHint: 'playback' });
+  const comp = new DynamicsCompressorNode(ctx, { threshold: -14, knee: 10, ratio: 3, attack: 0.01, release: 0.4 });
+  comp.connect(ctx.destination);
+  master = new GainNode(ctx, { gain: muted ? 0 : 0.9 });
+  master.connect(comp);
+  convolver = new ConvolverNode(ctx, { buffer: makeImpulse(3.0) });
+  convolver.connect(master);
+  reverbSend = new GainNode(ctx, { gain: 0.22 });
+  reverbSend.connect(convolver);
+  return ctx;
+}
+
+export async function unlockAudio() {
+  ensureContext();
+  if (ctx.state !== 'running') await ctx.resume();
+}
+
+// Riverbero del luogo: più grande e più aperto = coda più lunga (le clip hanno già il loro).
+function setRoom(spaceFeatures) {
+  if (!ctx || !spaceFeatures) return;
+  const decay = clamp((spaceFeatures.reverbSuggested?.decay ?? 4) * 0.6, 1.2, 5.5);
+  convolver.buffer = makeImpulse(decay);
+  const wet = clamp(0.12 + (spaceFeatures.open ?? 0.5) * 0.22, 0.1, 0.36);
+  reverbSend.gain.setTargetAtTime(wet, ctx.currentTime, 0.5);
+}
+
+function rampParam(param, value, timeConstant = 0.12) {
+  const now = ctx.currentTime;
+  if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(now);
+  param.setTargetAtTime(value, now, timeConstant);
+}
+
+// Crossfade a potenza quasi costante con due rampe lineari (0.707 a metà).
+function fade(param, from, to, t, dur) {
+  if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(t);
+  else { param.cancelScheduledValues(t); }
+  param.setValueAtTime(from, t);
+  param.linearRampToValueAtTime(from + (to - from) * (to > from ? 0.707 : 0.293), t + dur / 2);
+  param.linearRampToValueAtTime(to, t + dur);
+}
+
+function createChannel(a) {
+  const pos = a.pos;
+  const panner = new PannerNode(ctx, {
+    panningModel: 'HRTF',
+    distanceModel: 'inverse',
+    refDistance: 1.4,
+    maxDistance: Math.max(20, (a.radius || 6) * 3),
+    rolloffFactor: 0.35,
+    positionX: pos[0], positionY: pos[1], positionZ: pos[2],
+  });
+  const gain = new GainNode(ctx, { gain: 0 });
+  const filter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: FAR_CUTOFF, Q: 0.4 });
+  const send = new GainNode(ctx, { gain: 0.35 });
+  filter.connect(gain);
+  gain.connect(panner);
+  panner.connect(master);
+  panner.connect(send);
+  send.connect(reverbSend);
+  return {
+    id: a.id,
+    pos,
+    radius: clamp(Number(a.radius) || 6, 2, 40),
+    title: a.title || a.id,
+    panner, gain, filter, send,
+    clips: new Map(),            // index -> { index, url, seconds, buffer, loading, failed }
+    playing: [],                 // clip in riproduzione/programmate
+    lastIndex: -1,               // ultima clip programmata (della sessione corrente)
+    switchPending: false,        // nuova sessione: passa alla sua prima clip appena pronta
+    smoothW: 0,
+    targetW: 0,
+  };
+}
+
+function disposeChannel(ch, fadeSec = 0.6) {
+  const now = ctx.currentTime;
+  for (const p of ch.playing) {
+    try { fade(p.gain.gain, p.gain.gain.value, 0, now, fadeSec); p.src.stop(now + fadeSec + 0.05); } catch { /* ignore */ }
+  }
+  setTimeout(() => {
+    for (const n of [ch.filter, ch.gain, ch.panner, ch.send]) { try { n.disconnect(); } catch { /* ignore */ } }
+  }, (fadeSec + 0.2) * 1000);
+}
+
+// ------------------------------------------------------- clip e scheduler
+// Le clip arrivano compresse (MP3, ~1 MB/min) e vengono decodificate solo poco
+// prima di servire: un minuto decodificato occupa ~23 MB, così il browser ne
+// tiene al massimo un paio per ancora.
+const DECODE_AHEAD = 12;        // s prima del crossfade
+
+async function fetchClip(clip, sessionId) {
+  clip.loading = true;
+  try {
+    const res = await fetch(api(clip.url), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const bytes = await res.arrayBuffer();
+    if (session?.id === sessionId) clip.bytes = bytes;
+  } catch (err) {
+    clip.failed = (clip.failed || 0) + 1;
+    console.warn(`Clip #${clip.index} non scaricata:`, err.message || err);
+  } finally {
+    clip.loading = false;
+  }
+}
+
+async function decodeClip(clip, sessionId) {
+  clip.decoding = true;
+  try {
+    const bytes = clip.bytes;
+    clip.bytes = null;                      // decodeAudioData stacca l'ArrayBuffer
+    const buffer = await ctx.decodeAudioData(bytes);
+    if (session?.id === sessionId) clip.buffer = buffer;
+  } catch (err) {
+    clip.failed = (clip.failed || 0) + 1;
+    console.warn(`Clip #${clip.index} non decodificata:`, err.message || err);
+  } finally {
+    clip.decoding = false;
+  }
+}
+
+// Ultima clip programmata della sessione corrente (-1 finché non si passa alla nuova).
+const baseIndex = ch => (ch.switchPending ? -1 : ch.lastIndex);
+
+function prepareClips(ch) {
+  if (!session) return;
+  const base = baseIndex(ch);
+  const pending = [...ch.clips.values()]
+    .filter(c => c.index > base && c.index <= base + 2 && (c.failed || 0) < 3)
+    .sort((x, y) => x.index - y.index);
+  // 1. scarica in anticipo i byte compressi
+  let inFlight = pending.filter(c => c.loading).length;
+  for (const c of pending) {
+    if (inFlight >= 2) break;
+    if (!c.bytes && !c.buffer && !c.loading && !c.decoding) { inFlight++; fetchClip(c, session.id); }
+  }
+  // 2. decodifica solo la prossima, quando si avvicina il suo momento
+  const next = pending.find(c => c.bytes || c.buffer || c.decoding);
+  if (!next || next.buffer || next.decoding || !next.bytes) return;
+  const cur = ch.playing[ch.playing.length - 1];
+  if (!cur || ch.switchPending || ctx.currentTime >= cur.end - crossfade - DECODE_AHEAD) {
+    decodeClip(next, session.id);
+  }
+}
+
+function nextReady(ch, after) {
+  let best = null;
+  for (const c of ch.clips.values()) {
+    if (c.index > after && (c.failed || 0) < 3 && (!best || c.index < best.index)) best = c;
+  }
+  return best?.buffer ? best : null;       // in ordine: non saltare una clip non ancora pronta
+}
+
+function startClip(ch, clip, t, prev) {
+  const src = new AudioBufferSourceNode(ctx, { buffer: clip.buffer });
+  const g = new GainNode(ctx, { gain: 0 });
+  src.connect(g);
+  g.connect(ch.filter);
+  const fadeIn = prev ? crossfade : FIRST_FADE;
+  fade(g.gain, 0, 1, t, fadeIn);
+  if (prev) {
+    fade(prev.gain.gain, 1, 0, t, crossfade);
+    try { prev.src.stop(t + crossfade + 0.05); } catch { /* ignore */ }
+    prev.end = Math.min(prev.end, t + crossfade);
+  }
+  src.start(t);
+  const item = { src, gain: g, start: t, end: t + clip.buffer.duration, index: clip.index, buffer: clip.buffer };
+  src.onended = () => {
+    try { src.disconnect(); g.disconnect(); } catch { /* ignore */ }
+    ch.playing = ch.playing.filter(p => p !== item);
+  };
+  ch.playing.push(item);
+  ch.lastIndex = Math.max(ch.lastIndex, clip.index);
+  // Le clip già programmate vivono nella loro sorgente: il resto si può liberare.
+  for (const c of [...ch.clips.values()]) if (c.index <= ch.lastIndex) ch.clips.delete(c.index);
+}
+
+function scheduleChannel(ch) {
+  const now = ctx.currentTime;
+  const cur = ch.playing[ch.playing.length - 1];
+
+  if (ch.switchPending) {
+    const first = nextReady(ch, -1);
+    if (first) {
+      ch.switchPending = false;
+      ch.lastIndex = -1;
+      startClip(ch, first, now + 0.08, cur);
+      return;
+    }
+  }
+
+  if (!cur) {
+    const first = nextReady(ch, ch.lastIndex);
+    if (first) startClip(ch, first, now + 0.08, null);
+    return;
+  }
+
+  const startAt = cur.end - crossfade;
+  if (now < startAt - LOOKAHEAD) return;
+  // La clip successiva non è ancora arrivata? Ripeti quella corrente: mai silenzio.
+  const next = (!ch.switchPending && nextReady(ch, ch.lastIndex))
+    || { index: cur.index, buffer: cur.buffer, repeat: true };
+  startClip(ch, next, Math.max(startAt, now + 0.05), cur);
+}
+
+function schedulerTick() {
+  if (!ctx || !session) return;
+  for (const ch of channels.values()) {
+    prepareClips(ch);
+    scheduleChannel(ch);
+  }
+}
+
+// ------------------------------------------------------------ sessione
+function applyState(state) {
+  if (!session || state.id !== session.id) return;
+  session.lastState = state;
+  if (Number.isFinite(state.crossfade)) crossfade = clamp(state.crossfade, 1, 15);
+  for (const st of state.streams || []) {
+    const ch = channels.get(st.id);
+    if (!ch) continue;
+    ch.title = st.title || ch.title;
+    const base = baseIndex(ch);
+    for (const c of st.clips || []) {
+      if (!ch.clips.has(c.index) && c.index > base) {
+        ch.clips.set(c.index, { index: c.index, url: c.url, seconds: c.seconds, bytes: null, buffer: null });
+      }
+    }
+  }
+  session.onState?.(state);
+}
+
+async function poll() {
+  if (!session) return;
+  const id = session.id;
+  const played = {}, weights = {};
+  for (const ch of channels.values()) {
+    if (!ch.switchPending && ch.lastIndex >= 0) played[ch.id] = ch.lastIndex;
+    weights[ch.id] = +ch.smoothW.toFixed(3);
+  }
+  try {
+    const state = await fetchJSON(`/api/sessions/${id}/poll`, {
+      method: 'POST',
+      body: JSON.stringify({ played, weights }),
+    }, 8000);
+    if (session?.id !== id) return;
+    session.failures = 0;
+    applyState(state);
+    if (state.status === 'error' || state.status === 'stopped') stopPolling();
+  } catch (err) {
+    if (session?.id !== id) return;
+    session.failures = (session.failures || 0) + 1;
+    if (err.status === 404) {
+      stopPolling();
+      session.onState?.({ id, status: 'lost', message: 'Sessione scaduta sul server: rigenera la musica' });
+    } else if (session.failures >= 2) {
+      session.onState?.({ ...(session.lastState || {}), id, status: 'offline', message: 'Server audio non raggiungibile' });
+    }
+  }
+}
+
+function stopPolling() {
+  if (session?.pollTimer) clearInterval(session.pollTimer);
+  if (session) session.pollTimer = null;
+}
+
+/**
+ * Chiede al server la musica per questo spazio. Se c'è già musica, continua a
+ * suonare finché le prime clip della nuova sessione non sono pronte.
+ */
+export async function startSession({ memoryText, spaceFeatures, anchors, images, onState }) {
+  ensureContext();
+  const state = await fetchJSON('/api/sessions', {
+    method: 'POST',
+    body: JSON.stringify({
+      memoryText,
+      spaceFeatures,
+      anchors: anchors.map(a => ({ id: a.id, title: a.title, features: a.features })),
+      images,
+    }),
+  }, 30000);
+
+  const oldId = session?.id;
+  stopPolling();
+  session = { id: state.id, onState, pollTimer: null, failures: 0, lastState: null };
+  if (oldId) stopRemote(oldId);
+
+  const ids = new Set(anchors.map(a => a.id));
+  for (const [id, ch] of channels) {
+    if (!ids.has(id)) { disposeChannel(ch); channels.delete(id); }
+  }
+  for (const a of anchors) {
+    let ch = channels.get(a.id);
+    if (ch && ch.pos.every((v, i) => Math.abs(v - a.pos[i]) < 1e-3)) {
+      ch.clips.clear();
+      ch.switchPending = ch.playing.length > 0;
+      if (!ch.switchPending) ch.lastIndex = -1;
+    } else {
+      if (ch) disposeChannel(ch);
+      ch = createChannel(a);
+      channels.set(a.id, ch);
+    }
+  }
+  setRoom(spaceFeatures);
+  applyState(state);
+  session.pollTimer = setInterval(poll, POLL_MS);
+  if (!schedTimer) schedTimer = setInterval(schedulerTick, SCHED_MS);
+  return state;
+}
+
+export function hasSession() {
+  return !!session;
+}
+
+export function disposeAudio() {
+  const id = session?.id;
+  stopPolling();
+  session = null;
+  if (id) stopRemote(id);
+  if (ctx) for (const ch of channels.values()) disposeChannel(ch, 0.45);
+  channels.clear();
+  if (schedTimer) { clearInterval(schedTimer); schedTimer = null; }
+}
+
+// ------------------------------------------------------- frame by frame
+export function updateAudio({ dt, cameraPos, cameraForward, cameraUp }) {
+  if (!ctx || !channels.size) return;
+
+  // 1. Ascoltatore 3D (HRTF) dalla camera
+  const L = ctx.listener;
+  const now = ctx.currentTime;
+  if (L.positionX) {
+    L.positionX.setTargetAtTime(cameraPos.x, now, 0.02);
+    L.positionY.setTargetAtTime(cameraPos.y, now, 0.02);
+    L.positionZ.setTargetAtTime(cameraPos.z, now, 0.02);
+    L.forwardX.setTargetAtTime(cameraForward.x, now, 0.02);
+    L.forwardY.setTargetAtTime(cameraForward.y, now, 0.02);
+    L.forwardZ.setTargetAtTime(cameraForward.z, now, 0.02);
+    L.upX.setTargetAtTime(cameraUp.x, now, 0.02);
+    L.upY.setTargetAtTime(cameraUp.y, now, 0.02);
+    L.upZ.setTargetAtTime(cameraUp.z, now, 0.02);
+  } else if (L.setPosition) {      // Firefox
+    L.setPosition(cameraPos.x, cameraPos.y, cameraPos.z);
+    L.setOrientation(cameraForward.x, cameraForward.y, cameraForward.z, cameraUp.x, cameraUp.y, cameraUp.z);
+  }
+
+  // 2. Pesi delle ancore: distanza (smoothstep) × direzione dello sguardo, con smoothing IIR
+  const alpha = 1 - Math.exp(-dt / 0.85);
+  for (const ch of channels.values()) {
+    const dx = ch.pos[0] - cameraPos.x;
+    const dy = ch.pos[1] - cameraPos.y;
+    const dz = ch.pos[2] - cameraPos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const t = clamp(1 - dist / ch.radius, 0, 1);
+    const distWeight = t * t * (3 - 2 * t);
+    let facing = 1;
+    if (dist > 0.05) {
+      const dot = clamp((dx * cameraForward.x + dy * cameraForward.y + dz * cameraForward.z) / dist, -1, 1);
+      const gaze = 0.45 + 0.55 * ((dot + 1) * 0.5);
+      const nearBlend = clamp(dist / 1.2, 0, 1);   // vicinissimi: avvolgente anche girando la testa
+      facing = 1 - nearBlend * (1 - gaze);
+    }
+    ch.targetW = distWeight * facing;
+    ch.smoothW += (ch.targetW - ch.smoothW) * alpha;
+  }
+
+  // 3. Guadagni e filtri (~10 Hz): vicino = pieno e chiaro, lontano = piano e ovattato
+  rampTimer += dt;
+  if (rampTimer < 0.09) return;
+  rampTimer = 0;
+  for (const ch of channels.values()) {
+    const w = ch.smoothW;
+    rampParam(ch.gain.gain, PRESENCE + (1 - PRESENCE) * w, 0.12);
+    rampParam(ch.filter.frequency, FAR_CUTOFF * Math.pow(NEAR_CUTOFF / FAR_CUTOFF, w), 0.2);
+  }
+}
+
+export function toggleMute() {
+  muted = !muted;
+  if (ctx && master) rampParam(master.gain, muted ? 0 : 0.9, 0.05);
+  return muted;
+}
+
+export function isAudioReady() {
+  for (const ch of channels.values()) if (ch.playing.length) return true;
+  return false;
+}
+
+export function getAnchorWeights() {
+  return [...channels.values()].map(ch => ({ id: ch.id, w: ch.smoothW }));
+}
+
+// Per il debug in console: window.remembering.audio()
+export function getAudioDebug() {
+  return {
+    context: ctx?.state || 'none',
+    session: session?.id || null,
+    status: session?.lastState?.status || null,
+    channels: [...channels.values()].map(ch => ({
+      id: ch.id,
+      w: +ch.smoothW.toFixed(2),
+      playing: ch.playing.length,
+      clip: ch.lastIndex,
+      fetched: [...ch.clips.values()].filter(c => c.bytes).map(c => c.index),
+      decoded: [...ch.clips.values()].filter(c => c.buffer).map(c => c.index),
+    })),
+  };
+}

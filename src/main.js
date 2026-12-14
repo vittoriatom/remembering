@@ -4,17 +4,19 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
 import { analyzeCloud, canStand, moodAt } from './analyze.js';
 import { initUI, isTypingInInput } from './ui.js';
-import { generateMusicProfile } from './profileGenerator.js';
+import { captureViews } from './snapshots.js';
 import {
+  checkServer,
+  serverLabel,
   unlockAudio,
-  startAudioProfile,
-  applyAudioProfile,
+  startSession,
+  hasSession,
   updateAudio,
   disposeAudio,
   toggleMute,
-  isAudioReady,
   getAnchorWeights,
-} from './audioEngine.js';
+  getAudioDebug,
+} from './audioClient.js';
 
 // =====================================================================
 //  IMPOSTAZIONI
@@ -33,16 +35,15 @@ const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in pun
 //  STATO
 // =====================================================================
 let world = null;                 // risultato dell'analisi (si riempie dopo il caricamento)
-let currentProfile = null;        // profilo musicale JSON corrente
+let musicState = null;            // stato della sessione sul server audio (Stable Audio 3)
 let modelLoaded = false;
 let collisions = true;
 let eyeY = EYE_HEIGHT;
-let audioUnlocked = false;
 let currentCloudPoints = null;
 let anchorMarkers = [];
 let showAnchors = true;
 let loadGeneration = 0;
-let profileGeneration = 0;
+let musicGeneration = 0;
 let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
 let maxPoints = 1000000;
 
@@ -354,12 +355,14 @@ async function loadScene(source = currentSource) {
   if (controls.isLocked) controls.unlock();
   modelLoaded = false;
   world = null;
-  currentProfile = null;
+  musicState = null;
+  musicGeneration++;
   disposeAudio();
+  setAudioHud('');
   disposeAnchorMarkers();
   disposeCloud();
   ui.setAnchors([]);
-  ui.setProfileInfo(null);
+  ui.setMusicState(null);
   minimap.style.display = 'none';
 
   let cloud;
@@ -429,10 +432,9 @@ async function loadScene(source = currentSource) {
     : `${source.name} · ${ptsK}k punti · ~${vol} m³ · ${nAnc} ancore`);
   if (MODEL_CREDIT) document.getElementById('credit').textContent = MODEL_CREDIT;
 
-  // Al caricamento del modello usa subito il profilo locale (nessuna chiamata Gemini finché non c'è un prompt attivo)
-  await regenerateProfile({ applyNow: audioUnlocked, expectedLoadGen: gen, useAI: false });
-  if (isCancelled()) return;
-  if (ui.getMemoryText()) ui.markDirty();
+  // La musica si genera sul server quando entri (o con "Genera musica"):
+  // così il ricordo scritto nel frattempo entra nel primo prompt.
+  ui.markDirty();
 
   console.log('Analisi:', {
     modello: source.name,
@@ -443,7 +445,6 @@ async function loadScene(source = currentSource) {
     punti: cloud.count,
     spaceFeatures: world.spaceFeatures,
     anchors: world.anchors,
-    profile: currentProfile,
   });
 }
 
@@ -547,25 +548,30 @@ const ui = initUI({
   },
   async onRegenerate() {
     if (!modelLoaded || !world) return;
-    await regenerateProfile({ applyNow: audioUnlocked, useAI: true });
+    await generateMusic();
   },
   async onEnter() {
     if (!modelLoaded || !world) return;
     controls.lock();
     try {
       await unlockAudio();
-      audioUnlocked = true;
-      if (ui.isDirty() || !currentProfile) {
-        await regenerateProfile({ applyNow: true, useAI: true });
-      } else if (!isAudioReady()) {
-        await startAudioProfile(currentProfile);
-      }
     } catch (err) {
       console.error('Errore audio:', err);
     }
+    if (ui.isDirty() || !hasSession()) await generateMusic();
   },
 });
 maxPoints = ui.getMaxPoints();
+
+// Stato del server audio nel pannello (riprova finché non risponde)
+let serverTimer = null;
+async function refreshServerStatus() {
+  const health = await checkServer();
+  ui.setServerStatus(health, serverLabel);
+  clearTimeout(serverTimer);
+  if (!health.ok) serverTimer = setTimeout(refreshServerStatus, 5000);
+}
+refreshServerStatus();
 
 controls.addEventListener('lock', () => ui.setVisible(false));
 controls.addEventListener('unlock', () => { clearKeys(); ui.setVisible(true); });
@@ -581,7 +587,8 @@ addEventListener('keydown', e => {
     const wTxt = weights.length
       ? ' · w[' + weights.map(x => `${x.id}:${x.w.toFixed(2)}`).join(' ') + ']'
       : '';
-    const moodTxt = currentProfile?.moodLabel ? ` · ${currentProfile.moodLabel} (${currentProfile.rootNote})` : '';
+    const id = musicState?.identity;
+    const moodTxt = id ? ` · ${id.mood.join(', ')} (${id.key}, ${id.bpm} BPM)` : '';
     debug.textContent = `Pos [${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}] · luce ${m.bright.toFixed(2)} caldo ${m.warm.toFixed(2)} open ${m.open.toFixed(2)} dett ${m.detail.toFixed(2)}${wTxt}${moodTxt}`;
     console.log(debug.textContent);
   }
@@ -623,44 +630,66 @@ function move(forward, right) {
 }
 
 // =====================================================================
-//  GENERAZIONE PROFILO MUSICALE (Gemini Flash + Fallback locale)
+//  MUSICA DAL SERVER (Stable Audio 3 + Qwen2.5-VL, vedi server/)
+//  Il client manda: ricordo dell'utente, feature dello spazio, ancore e
+//  le viste 3D renderizzate; il server risponde con una radio per ancora.
 // =====================================================================
-async function regenerateProfile({ applyNow = false, expectedLoadGen = loadGeneration, useAI = true } = {}) {
-  if (!world) return null;
-  const pGen = ++profileGeneration;
+const audioHud = document.getElementById('audio-hud');
+function setAudioHud(text) {
+  audioHud.textContent = text || '';
+  audioHud.style.display = text ? 'block' : 'none';
+}
+
+function onMusicState(state, gen) {
+  if (gen !== musicGeneration) return;
+  if (state.streams) musicState = state;
+  ui.setMusicState(state);
+  ui.setGenerating(state.status === 'queued' || state.status === 'composing');
+  const streams = state.streams || [];
+  const waiting = streams.length && streams.some(s => !s.clips?.length);
+  const busy = ['queued', 'composing', 'error', 'lost', 'offline'].includes(state.status)
+    || (state.status === 'generating' && waiting);
+  setAudioHud(busy ? state.message : '');
+}
+
+async function generateMusic() {
+  if (!modelLoaded || !world) return;
+  const gen = ++musicGeneration;
+  const loadGen = loadGeneration;
   ui.setGenerating(true);
+  ui.clearDirty();
+  setAudioHud('Leggo lo spazio...');
   try {
-    const result = await generateMusicProfile({
+    try { await unlockAudio(); } catch { /* il contesto audio partirà al prossimo click */ }
+    const views = captureViews({
+      renderer, scene, material: dotMaterial, world, eyeY,
+      hide: anchorMarkers.map(m => m.sprite),
+    });
+    if (gen !== musicGeneration || loadGen !== loadGeneration) return;
+    const state = await startSession({
       memoryText: ui.getMemoryText(),
       spaceFeatures: world.spaceFeatures,
       anchors: world.anchors,
-      useAI,
+      images: { global: views.global, ...views.anchors },
+      onState: s => onMusicState(s, gen),
     });
-    if (pGen !== profileGeneration || expectedLoadGen !== loadGeneration) return null;
-    currentProfile = result.profile;
-    ui.clearDirty();
-    ui.setAnchors(currentProfile.anchors);
-    ui.setProfileInfo({
-      source: result.source,
-      moodLabel: result.moodLabel,
-      rootNote: currentProfile.rootNote,
-      bpm: currentProfile.global.bpm,
-      warning: result.warning,
-    });
-    if (applyNow && audioUnlocked) {
-      await applyAudioProfile(currentProfile);
-    }
-    return result;
+    if (gen !== musicGeneration) return;
+    console.log('Sessione audio', state.id);
   } catch (err) {
-    console.error('Errore generazione profilo:', err);
-    return null;
-  } finally {
-    if (pGen === profileGeneration) ui.setGenerating(false);
+    if (gen !== musicGeneration) return;
+    console.error('Errore server audio:', err);
+    ui.markDirty();
+    ui.setGenerating(false);
+    const msg = err.status
+      ? `Errore dal server audio: ${err.message}`
+      : `Server audio non raggiungibile (${err.message || err})`;
+    ui.setMusicState({ status: 'offline', message: msg });
+    setAudioHud(msg);
+    refreshServerStatus();
   }
 }
 
-let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };
-const smoothMood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };
+let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };   // per il debug (tasto P)
 let moodTimer = 0;
 const camForward = new THREE.Vector3();
 const camUp = new THREE.Vector3();
@@ -672,9 +701,6 @@ function updateMusic(dt) {
     moodTimer = 0;
     mood = moodAt(world.grid, camera.position.x, camera.position.z, 3);
   }
-  const k = Math.min(1, dt * 0.8);       // cambio lento: ~3 secondi
-  for (const key of Object.keys(smoothMood)) smoothMood[key] += (mood[key] - smoothMood[key]) * k;
-
   camera.getWorldDirection(camForward);
   camUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
   updateAudio({
@@ -682,7 +708,6 @@ function updateMusic(dt) {
     cameraPos: camera.position,
     cameraForward: camForward,
     cameraUp: camUp,
-    mood: smoothMood,
   });
 }
 
@@ -707,6 +732,8 @@ function animate() {
 }
 animate();
 loadScene();
+
+window.remembering = { audio: getAudioDebug };   // debug da console
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

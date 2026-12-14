@@ -61,6 +61,13 @@
     #enter-btn:disabled { opacity: .45; cursor: wait; }
     #mood-status { font: 11px monospace; color: rgba(255, 224, 168, .88); text-align: center; min-height: 15px; }
     #load-status { font: 11px monospace; opacity: .65; text-align: center; min-height: 14px; }
+    #server-status { font: 11px monospace; opacity: .7; text-align: center; min-height: 14px; }
+    #server-status.ok { color: rgba(190, 240, 200, .9); }
+    #server-status.bad { color: rgba(255, 170, 150, .95); }
+    .hint { font-size: 11px; opacity: .55; }
+    #audio-hud { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: none;
+                 font: 12px monospace; color: rgba(255, 224, 168, .9); pointer-events: none;
+                 background: rgba(11,11,15,.55); padding: 6px 12px; border-radius: 999px; }
 
     #debug { position: fixed; top: 24px; left: 26px; font: 12px monospace; opacity: .6; pointer-events: none; }
     #credit { position: fixed; left: 26px; bottom: 16px; font-size: 11px; opacity: .45; pointer-events: none; }
@@ -92,21 +99,23 @@
       </div>
 
       <div class="field">
-        <label for="memory-input">Ricordo dello spazio</label>
+        <label for="memory-input">Ricordo e indicazioni per la musica</label>
         <textarea id="memory-input" rows="3" placeholder="Es. Luce calda del pomeriggio che filtra dalle finestre, odore di legno vecchio e un silenzio nostalgico..."></textarea>
+        <div class="hint">Conta più di ciò che il server legge nello spazio 3D.</div>
       </div>
 
       <div class="field">
-        <label>Ancore sonore rilevate automaticamente</label>
+        <label>Ancore sonore (una radio per ancora)</label>
         <div id="anchors-list"></div>
       </div>
 
       <div class="actions-row">
-        <button id="regen-btn" type="button" disabled>Rigenera musica</button>
+        <button id="regen-btn" type="button" disabled>Genera musica</button>
         <button id="enter-btn" type="button" disabled>Caricamento...</button>
       </div>
       <div id="mood-status"></div>
       <div id="load-status">Preparazione...</div>
+      <div id="server-status">Cerco il server audio...</div>
     </div>
 
     <p>WASD per muoverti · mouse per guardare · Maiusc per correre</p>
@@ -115,6 +124,7 @@
   <div id="debug"></div>
   <div id="credit"></div>
   <canvas id="minimap"></canvas>
+  <div id="audio-hud"></div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
