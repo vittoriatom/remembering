@@ -11,11 +11,56 @@
 
     #intro { position: fixed; inset: 0; display: flex; flex-direction: column;
              align-items: center; justify-content: center; text-align: center;
-             background: rgba(0,0,0,.72); cursor: pointer; padding: 24px; }
-    #intro h1 { font: 400 56px Georgia, 'Times New Roman', serif; letter-spacing: .28em;
-                margin: 0 0 28px; padding-left: .28em; }
-    #intro p { margin: 5px 0; max-width: 560px; line-height: 1.5; opacity: .8; font-size: 15px; }
-    #intro .go { opacity: .95; font-size: 16px; margin-bottom: 14px; }
+             background: rgba(0,0,0,.76); cursor: pointer; padding: 24px; gap: 10px;
+             overflow-y: auto; }
+    #intro h1 { font: 400 52px Georgia, 'Times New Roman', serif; letter-spacing: .28em;
+                margin: 0 0 12px; padding-left: .28em; }
+    #intro p { margin: 3px 0; max-width: 560px; line-height: 1.5; opacity: .78; font-size: 14px; }
+    #intro .go { opacity: .92; font-size: 15px; margin-bottom: 4px; }
+
+    #setup-panel { cursor: default; width: 100%; max-width: 440px; margin: 10px 0 8px;
+                   padding: 18px 20px; border-radius: 10px; text-align: left;
+                   background: rgba(18, 18, 26, .82); border: 1px solid rgba(255,255,255,.14);
+                   backdrop-filter: blur(10px); display: flex; flex-direction: column; gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; opacity: .68; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    #setup-panel select,
+    #setup-panel textarea { flex: 1; background: rgba(255,255,255,.07); color: #fff;
+                            border: 1px solid rgba(255,255,255,.18); border-radius: 6px;
+                            padding: 8px 10px; font-size: 13px; font-family: inherit; outline: none; }
+    #setup-panel textarea { resize: vertical; min-height: 60px; max-height: 130px; line-height: 1.45; }
+    #setup-panel textarea::placeholder { color: rgba(255,255,255,.38); }
+    #setup-panel textarea:focus,
+    #setup-panel select:focus { border-color: rgba(255, 214, 140, .55); }
+    #setup-panel select option { background: #14141d; color: #fff; }
+    #anchors-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .anchor-chip { font-size: 11px; padding: 4px 8px; border-radius: 999px;
+                   background: rgba(255, 214, 140, .1); border: 1px solid rgba(255, 214, 140, .28);
+                   color: rgba(255, 236, 200, .92); }
+    .anchor-chip span { opacity: .6; margin-right: 4px; font-family: monospace; }
+    .anchor-chip em { opacity: .58; font-style: normal; margin-left: 4px; font-size: 10px; }
+    .file-btn { position: relative; display: inline-flex; align-items: center; justify-content: center;
+                padding: 8px 12px; border-radius: 6px; font-size: 12px; cursor: pointer;
+                background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.22);
+                color: #fff; white-space: nowrap; transition: background .15s; }
+    .file-btn:hover { background: rgba(255,255,255,.18); }
+    .file-btn input[type="file"] { display: none; }
+    #file-name { font-size: 11px; opacity: .7; overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; min-height: 14px; }
+    .actions-row { display: flex; gap: 8px; margin-top: 2px; }
+    #regen-btn { padding: 10px 12px; border-radius: 7px; border: 1px solid rgba(255, 214, 140, .34);
+                 background: rgba(255, 214, 140, .12); color: #ffecc8; font-size: 12px;
+                 cursor: pointer; white-space: nowrap; transition: background .15s, opacity .15s; }
+    #regen-btn:hover:not(:disabled) { background: rgba(255, 214, 140, .24); }
+    #regen-btn:disabled { opacity: .4; cursor: wait; }
+    #enter-btn { flex: 1; padding: 10px 16px; border-radius: 7px; border: 1px solid rgba(255,255,255,.32);
+                 background: rgba(255,255,255,.15); color: #fff; font-size: 14px; letter-spacing: .05em;
+                 cursor: pointer; transition: background .15s, opacity .15s; }
+    #enter-btn:hover:not(:disabled) { background: rgba(255,255,255,.26); }
+    #enter-btn:disabled { opacity: .45; cursor: wait; }
+    #mood-status { font: 11px monospace; color: rgba(255, 224, 168, .88); text-align: center; min-height: 15px; }
+    #load-status { font: 11px monospace; opacity: .65; text-align: center; min-height: 14px; }
 
     #debug { position: fixed; top: 24px; left: 26px; font: 12px monospace; opacity: .6; pointer-events: none; }
     #credit { position: fixed; left: 26px; bottom: 16px; font-size: 11px; opacity: .45; pointer-events: none; }
@@ -26,9 +71,46 @@
 <body>
   <div id="intro">
     <h1>REMEMBERING</h1>
-    <p class="go">Clicca per entrare. Usa le cuffie.</p>
+    <p class="go">Esplora uno spazio ricordato. Usa le cuffie.</p>
+
+    <div id="setup-panel">
+      <div class="field">
+        <label for="model-select">Modello 3D (.glb)</label>
+        <div class="row">
+          <select id="model-select"></select>
+          <label class="file-btn">
+            Carica .glb
+            <input id="glb-file" type="file" accept=".glb" />
+          </label>
+        </div>
+        <div id="file-name"></div>
+      </div>
+
+      <div class="field">
+        <label for="quality-select">Qualità nuvola di punti</label>
+        <select id="quality-select"></select>
+      </div>
+
+      <div class="field">
+        <label for="memory-input">Ricordo dello spazio</label>
+        <textarea id="memory-input" rows="3" placeholder="Es. Luce calda del pomeriggio che filtra dalle finestre, odore di legno vecchio e un silenzio nostalgico..."></textarea>
+      </div>
+
+      <div class="field">
+        <label>Ancore sonore rilevate automaticamente</label>
+        <div id="anchors-list"></div>
+      </div>
+
+      <div class="actions-row">
+        <button id="regen-btn" type="button" disabled>Rigenera musica</button>
+        <button id="enter-btn" type="button" disabled>Caricamento...</button>
+      </div>
+      <div id="mood-status"></div>
+      <div id="load-status">Preparazione...</div>
+    </div>
+
     <p>WASD per muoverti · mouse per guardare · Maiusc per correre</p>
-    <p>Z / X pallini più piccoli o più grandi · M mappa · F nebbia · V audio on/off · Esc per uscire</p>
+    <p>Z / X pallini · M mappa · H ancore 3D · F nebbia · V audio · C muri · P debug · Esc menu</p>
   </div>
   <div id="debug"></div>
   <div id="credit"></div>

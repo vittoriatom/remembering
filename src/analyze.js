@@ -69,13 +69,16 @@ export function analyzeCloud(cloud, opts = {}) {
   const sliceH = (bandHi - bandLo) / 4;
   const sr = new Float32Array(N), sg = new Float32Array(N), sb = new Float32Array(N);
   const fr = new Float32Array(N), fg = new Float32Array(N), fb = new Float32Array(N);
+  const snx = new Float32Array(N), sny = new Float32Array(N), snz = new Float32Array(N);
   for (let i = 0; i < count; i++) {
     const y = pos[i * 3 + 1];
     if (y < floorY - 0.5 || y > ceilY) continue;
     const ix = Math.floor((pos[i * 3] - x0) / cell), iz = Math.floor((pos[i * 3 + 2] - z0) / cell);
     const k = iz * nx + ix;
     if (y >= bandLo && y <= bandHi) {
-      occ[k]++; slices[k] |= 1 << Math.min(3, Math.floor((y - bandLo) / sliceH)); sr[k] += col[i * 3]; sg[k] += col[i * 3 + 1]; sb[k] += col[i * 3 + 2];
+      occ[k]++; slices[k] |= 1 << Math.min(3, Math.floor((y - bandLo) / sliceH));
+      sr[k] += col[i * 3]; sg[k] += col[i * 3 + 1]; sb[k] += col[i * 3 + 2];
+      snx[k] += nor[i * 3]; sny[k] += nor[i * 3 + 1]; snz[k] += nor[i * 3 + 2];
     } else if (y < floorY + 0.3) {
       fl[k]++; fr[k] += col[i * 3]; fg[k] += col[i * 3 + 1]; fb[k] += col[i * 3 + 2];
     }
@@ -83,6 +86,7 @@ export function analyzeCloud(cloud, opts = {}) {
   const nz_ = [];
   for (let k = 0; k < N; k++) if (occ[k] > 0) nz_.push(occ[k]);
   nz_.sort((a, b) => a - b);
+  const p50 = nz_.length ? nz_[Math.floor(nz_.length * 0.5)] : 5;
   const p90 = nz_.length ? nz_[Math.floor(nz_.length * 0.9)] : 10;
   const thr = Math.max(3, 0.025 * p90);
   const obst = new Uint8Array(N);
@@ -90,12 +94,21 @@ export function analyzeCloud(cloud, opts = {}) {
   const bits = v => (v & 1) + ((v >> 1) & 1) + ((v >> 2) & 1) + ((v >> 3) & 1);
   for (let k = 0; k < N; k++) obst[k] = occ[k] >= thr && (bits(slices[k]) >= 2 || occ[k] >= 4 * thr) ? 1 : 0;
 
-  // colore medio di ogni cella (muri e oggetti, altrimenti pavimento)
+  // colore medio e vettore normale medio di ogni cella (la lunghezza codifica la dispersione intra-cella)
   const rgb = new Float32Array(N * 3);
   const hasColor = new Uint8Array(N);
+  const meanNor = new Float32Array(N * 3);
   for (let k = 0; k < N; k++) {
-    if (occ[k] > 0) { rgb[k * 3] = sr[k] / occ[k]; rgb[k * 3 + 1] = sg[k] / occ[k]; rgb[k * 3 + 2] = sb[k] / occ[k]; hasColor[k] = 1; }
-    else if (fl[k] > 0) { rgb[k * 3] = fr[k] / fl[k]; rgb[k * 3 + 1] = fg[k] / fl[k]; rgb[k * 3 + 2] = fb[k] / fl[k]; hasColor[k] = 1; }
+    if (occ[k] > 0) {
+      rgb[k * 3] = sr[k] / occ[k]; rgb[k * 3 + 1] = sg[k] / occ[k]; rgb[k * 3 + 2] = sb[k] / occ[k];
+      hasColor[k] = 1;
+      meanNor[k * 3] = snx[k] / occ[k];
+      meanNor[k * 3 + 1] = sny[k] / occ[k];
+      meanNor[k * 3 + 2] = snz[k] / occ[k];
+    } else if (fl[k] > 0) {
+      rgb[k * 3] = fr[k] / fl[k]; rgb[k * 3 + 1] = fg[k] / fl[k]; rgb[k * 3 + 2] = fb[k] / fl[k];
+      hasColor[k] = 1;
+    }
   }
 
   // dove c'è pavimento: punti di pavimento veri, con i piccoli buchi (sotto i mobili) riempiti
@@ -145,12 +158,31 @@ export function analyzeCloud(cloud, opts = {}) {
   const lo = Ls.length ? Ls[Math.floor(Ls.length * 0.05)] : 0.2;
   const hi = Ls.length ? Ls[Math.floor(Ls.length * 0.95)] : 0.8;
 
+  const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  const grid = {
+    cell, x0, z0, nx, nz, obst, walk, rgb, hasColor, occ, meanNor,
+    occMed: Math.max(1, p50),
+    lightLo: lo, lightHi: hi,
+    detailLo: 0.05, detailHi: 0.65,
+  };
+
+  // ---- 6. calibrazione densità dettagli, riepilogo globale e ancore automatiche ----
+  const width = maxX - minX, depth = maxZ - minZ;
+  const walkArea = nw * cell * cell;
+  const volume = walkArea > 1 ? walkArea * roomH : Math.max(10, width * depth * roomH * 0.5);
+  const { spaceFeatures, anchors } = extractSpaceAndAnchors({
+    grid, dist, eye, roomH, width, depth, walkArea, volume, diag,
+    startX, startZ,
+  });
+
   return {
     scale, floorY, ceilY, eye, roomH,
     bounds: { minX, maxX, minZ, maxZ, minY, maxY },
-    diag: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ),
+    diag,
     start: { x: startX, z: startZ, yaw },
-    grid: { cell, x0, z0, nx, nz, obst, walk, rgb, hasColor, occ, lightLo: lo, lightHi: hi },
+    grid,
+    spaceFeatures,
+    anchors,
   };
 }
 
@@ -242,9 +274,42 @@ export function canStand(grid, x, z, radius = 0.1) {
 //   sat:    0 = colori spenti, 1 = colori vivi
 //   warm:   0 = freddo (blu, verde), 1 = caldo (rosso, arancio, giallo)
 //   open:   0 = angusto, 1 = spazio ampio
+//   detail: 0 = superfici lisce, 1 = alta densità di dettagli (varianza normali)
 // =====================================================================
+// Calcola il dettaglio grezzo nell'intorno di (x, z) combinando:
+//  - densità di superfici/oggetti presenti nel raggio (rispetto alla mediana del modello)
+//  - dispersione sferica complessiva delle normali nell'intorno (intra-cella + inter-cella)
+function rawDetailAt(grid, x, z, radius = 3) {
+  const { cell, x0, z0, nx, nz, occ, meanNor, occMed } = grid;
+  const r = Math.ceil(radius / cell);
+  const cx = Math.floor((x - x0) / cell), cz = Math.floor((z - z0) / cell);
+  let wTot = 0, wOcc = 0, massSum = 0, mx = 0, my = 0, mz = 0;
+  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+    const ix = cx + dx, iz = cz + dz;
+    const d = Math.hypot(dx, dz) * cell;
+    if (d > radius || ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+    const w = 1 - d / radius;
+    wTot += w;
+    const k = iz * nx + ix;
+    if (!occ[k]) continue;
+    const relMass = Math.min(2.5, occ[k] / Math.max(1, occMed));
+    const wObj = w * relMass;
+    wOcc += wObj;
+    massSum += wObj;
+    if (meanNor) {
+      mx += meanNor[k * 3] * wObj;
+      my += meanNor[k * 3 + 1] * wObj;
+      mz += meanNor[k * 3 + 2] * wObj;
+    }
+  }
+  if (wTot < 1e-6 || wOcc < 1e-6) return 0;
+  const occDensity = clamp((massSum / wTot) * 2.2, 0, 1);
+  const normDisp = clamp(1 - Math.hypot(mx, my, mz) / wOcc, 0, 1);
+  return occDensity * 0.6 + normDisp * 0.4;
+}
+
 export function moodAt(grid, x, z, radius = 3) {
-  const { cell, x0, z0, nx, nz, rgb, hasColor, walk, occ, lightLo, lightHi } = grid;
+  const { cell, x0, z0, nx, nz, rgb, hasColor, walk, occ, lightLo, lightHi, detailLo, detailHi } = grid;
   const r = Math.ceil(radius / cell);
   const cx = Math.floor((x - x0) / cell), cz = Math.floor((z - z0) / cell);
   let wsum = 0, R = 0, G = 0, B = 0, free = 0, tot = 0;
@@ -257,9 +322,13 @@ export function moodAt(grid, x, z, radius = 3) {
     if (walk[k]) free++;
     if (!hasColor[k] || !occ[k]) continue;
     const w = 1 - d / radius;
-    wsum += w; R += rgb[k * 3] * w; G += rgb[k * 3 + 1] * w; B += rgb[k * 3 + 2] * w;
+    wsum += w;
+    R += rgb[k * 3] * w; G += rgb[k * 3 + 1] * w; B += rgb[k * 3 + 2] * w;
   }
-  if (wsum < 1e-6) return { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5 };
+  const open = clamp((free / Math.max(1, tot)) * 1.4, 0, 1);
+  const rawD = rawDetailAt(grid, x, z, radius);
+  const detail = clamp((rawD - detailLo) / Math.max(0.08, detailHi - detailLo), 0, 1);
+  if (wsum < 1e-6) return { bright: 0.5, sat: 0.3, warm: 0.5, open, detail };
   R /= wsum; G /= wsum; B /= wsum;
   const L = lightness(R, G, B);
   const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
@@ -273,5 +342,169 @@ export function moodAt(grid, x, z, radius = 3) {
   }
   const warm = sat < 0.08 ? 0.5 : (1 + Math.cos((hue - 30) * Math.PI / 180)) / 2;
   const bright = clamp((L - lightLo) / Math.max(0.05, lightHi - lightLo), 0, 1);
-  return { bright, sat: clamp(sat * 1.6, 0, 1), warm, open: clamp((free / Math.max(1, tot)) * 1.4, 0, 1) };
+  return {
+    bright,
+    sat: clamp(sat * 1.6, 0, 1),
+    warm,
+    open,
+    detail,
+  };
+}
+
+// =====================================================================
+//  FEATURE GLOBALI E SELEZIONE AUTOMATICA DI 2-4 ANCORE SPAZIALI
+//  Sceglie punti camminabili ben distanziati e percettivamente distinti
+//  (luce, calore, saturazione, apertura, dettaglio), in modo deterministico.
+// =====================================================================
+function describeZone(f) {
+  const light = f.bright > 0.62 ? 'luminosa' : f.bright < 0.38 ? 'in ombra' : 'raccolta';
+  const temp = f.warm > 0.6 ? 'calda' : f.warm < 0.4 ? 'fredda' : (f.detail > 0.55 ? 'ricca di dettagli' : 'aperta');
+  return `Zona ${light} e ${temp}`;
+}
+
+function moodDistance(a, b) {
+  return Math.hypot(
+    (a.bright - b.bright) * 1.2,
+    (a.warm - b.warm) * 1.1,
+    (a.sat - b.sat) * 0.9,
+    (a.detail - b.detail) * 1.0,
+    (a.open - b.open) * 0.8,
+  );
+}
+
+function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea, volume, diag, startX, startZ }) {
+  const { cell, x0, z0, nx, nz, walk } = grid;
+  const walkIndices = [];
+  for (let k = 0; k < nx * nz; k++) if (walk[k]) walkIndices.push(k);
+
+  // Sottocampiona al massimo ~260 celle camminabili in modo uniforme e deterministico
+  const stride = Math.max(1, Math.floor(walkIndices.length / 260));
+  const sampleRadius = clamp(diag * 0.18, 2.0, 4.5);
+
+  // Calibra i percentili 5%-95% del dettaglio grezzo sul modello (come lightLo/lightHi per la luce)
+  const rawDetails = [];
+  const rawCoords = [];
+  for (let i = 0; i < walkIndices.length; i += stride) {
+    const k = walkIndices[i];
+    const ix = k % nx, iz = (k - ix) / nx;
+    const x = x0 + (ix + 0.5) * cell;
+    const z = z0 + (iz + 0.5) * cell;
+    rawCoords.push({ x, z, clearance: dist[k] * cell });
+    rawDetails.push(rawDetailAt(grid, x, z, 3));
+  }
+  if (rawDetails.length >= 4) {
+    const sorted = [...rawDetails].sort((a, b) => a - b);
+    grid.detailLo = sorted[Math.floor(sorted.length * 0.05)];
+    grid.detailHi = sorted[Math.floor(sorted.length * 0.95)];
+  }
+
+  const candidates = rawCoords.map(c => ({
+    ...c,
+    features: moodAt(grid, c.x, c.z, sampleRadius),
+  }));
+
+  // Fallback se la maschera walk fosse quasi vuota
+  if (!candidates.length) {
+    const fallbackMood = moodAt(grid, startX, startZ, 3);
+    candidates.push({ x: startX, z: startZ, clearance: 1, features: fallbackMood });
+  }
+
+  // Medie globali dello spazio
+  const avg = { bright: 0, sat: 0, warm: 0, open: 0, detail: 0 };
+  for (const c of candidates) {
+    avg.bright += c.features.bright;
+    avg.sat += c.features.sat;
+    avg.warm += c.features.warm;
+    avg.open += c.features.open;
+    avg.detail += c.features.detail;
+  }
+  const inv = 1 / candidates.length;
+  avg.bright *= inv; avg.sat *= inv; avg.warm *= inv; avg.open *= inv; avg.detail *= inv;
+
+  const reverbDecay = clamp(1.5 + Math.max(0, Math.log10(Math.max(10, volume)) - 1.0) * 2.6, 1.8, 8.5);
+  const reverbWet = clamp(0.22 + avg.open * 0.45, 0.2, 0.72);
+
+  const spaceFeatures = {
+    width: +width.toFixed(2),
+    depth: +depth.toFixed(2),
+    height: +roomH.toFixed(2),
+    walkArea: +walkArea.toFixed(1),
+    volume: +volume.toFixed(1),
+    diag: +diag.toFixed(2),
+    bright: +avg.bright.toFixed(3),
+    warm: +avg.warm.toFixed(3),
+    sat: +avg.sat.toFixed(3),
+    open: +avg.open.toFixed(3),
+    detail: +avg.detail.toFixed(3),
+    reverbSuggested: {
+      decay: +reverbDecay.toFixed(2),
+      wet: +reverbWet.toFixed(2),
+    },
+  };
+
+  // Preferisce celle lontane dai muri per le ancore
+  const safePool = candidates.filter(c => c.clearance >= 0.45);
+  const pool = safePool.length >= 4 ? safePool : candidates;
+
+  // Numero target di ancore (2-4) proporzionale alla superficie camminabile
+  const targetCount = walkArea < 20 || diag < 8 ? 2 : walkArea < 70 ? 3 : 4;
+  const minSep = Math.max(2.0, diag * 0.18);
+  const selected = [];
+
+  // Ancora 1: punto con maggiore carattere locale, preferibilmente non coincidente col punto di partenza
+  let first = pool[0], bestFirst = -Infinity;
+  for (const c of pool) {
+    const dStart = Math.hypot(c.x - startX, c.z - startZ) / Math.max(1, diag);
+    const contrast = moodDistance(c.features, avg);
+    const score = contrast * 0.65 + Math.min(dStart, 0.6) * 0.55 + Math.min(c.clearance, 1.5) * 0.08;
+    if (score > bestFirst) { bestFirst = score; first = c; }
+  }
+  selected.push(first);
+
+  // Ancore 2..N: farthest-point sampling combinato (distanza spaziale + contrasto atmosferico)
+  while (selected.length < targetCount && pool.length > selected.length) {
+    let best = null, bestScore = -Infinity, bestMinD = 0;
+    for (const c of pool) {
+      let minD = Infinity, minF = Infinity;
+      for (const s of selected) {
+        const d = Math.hypot(c.x - s.x, c.z - s.z);
+        if (d < minD) minD = d;
+        const fd = moodDistance(c.features, s.features);
+        if (fd < minF) minF = fd;
+      }
+      if (minD < 0.25) continue;
+      const spatialNorm = minD / Math.max(1, diag);
+      const score = spatialNorm * 0.72 + minF * 0.28 + Math.min(c.clearance, 1.5) * 0.04;
+      if (score > bestScore) { bestScore = score; best = c; bestMinD = minD; }
+    }
+    if (!best) break;
+    if (selected.length >= 2 && bestMinD < minSep) break;
+    selected.push(best);
+  }
+
+  // Calcola raggio d'azione proporzionato alla distanza verso l'ancora vicina
+  const anchors = selected.map((a, idx) => {
+    let nearest = diag * 0.5;
+    for (let j = 0; j < selected.length; j++) {
+      if (j === idx) continue;
+      const d = Math.hypot(a.x - selected[j].x, a.z - selected[j].z);
+      if (d < nearest) nearest = d;
+    }
+    const radius = clamp(nearest * 0.72, 3.2, Math.max(4.5, diag * 0.42));
+    return {
+      id: `a${idx + 1}`,
+      title: describeZone(a.features),
+      pos: [+a.x.toFixed(2), +eye.toFixed(2), +a.z.toFixed(2)],
+      radius: +radius.toFixed(2),
+      features: {
+        bright: +a.features.bright.toFixed(3),
+        warm: +a.features.warm.toFixed(3),
+        sat: +a.features.sat.toFixed(3),
+        open: +a.features.open.toFixed(3),
+        detail: +a.features.detail.toFixed(3),
+      },
+    };
+  });
+
+  return { spaceFeatures, anchors };
 }
