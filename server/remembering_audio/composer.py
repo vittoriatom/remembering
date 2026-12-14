@@ -59,7 +59,9 @@ IT_INSTRUMENTS = {
 IT_WORDS = {"e", "il", "lo", "la", "gli", "le", "di", "del", "della", "che", "con", "un", "una", "per",
             "molto", "suono", "suoni", "lento", "lenta", "calmo", "calma", "dolce", "morbido", "morbida",
             "malinconico", "malinconica", "meloso", "caldo", "calda", "freddo", "leggero", "leggera",
-            "profondo", "sereno", "triste", "allegro", "nostalgico", "nostalgica"}
+            "profondo", "sereno", "triste", "allegro", "nostalgico", "nostalgica",
+            "acustica", "acustico", "acustici", "ritmico", "ritmica", "ritmiche", "intenso", "intensa",
+            "ambientale", "elettronica", "elettronico", "batteria", "basso"}
 
 
 def looks_italian(text: str) -> bool:

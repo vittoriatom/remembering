@@ -174,6 +174,12 @@ function createChannel(a) {
   const gain = new GainNode(ctx, { gain: 0 });
   const filter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: FAR_CUTOFF, Q: 0.4 });
   const send = new GainNode(ctx, { gain: 0.35 });
+  // Presa per l'analisi del ritmo: prima del filtro e del volume di distanza,
+  // così i pallini seguono la musica dell'ancora anche quando è lontana.
+  const tap = new GainNode(ctx, { gain: 1 });
+  const analyser = new AnalyserNode(ctx, { fftSize: 1024, smoothingTimeConstant: 0 });
+  tap.connect(filter);
+  tap.connect(analyser);
   filter.connect(gain);
   gain.connect(panner);
   panner.connect(master);
@@ -184,13 +190,15 @@ function createChannel(a) {
     pos,
     radius: clamp(Number(a.radius) || 6, 2, 40),
     title: a.title || a.id,
-    panner, gain, filter, send,
+    panner, gain, filter, send, tap, analyser,
+    beat: newBeatState(analyser),
     clips: new Map(),            // index -> { index, url, seconds, buffer, loading, failed }
     playing: [],                 // clip in riproduzione/programmate
     lastIndex: -1,               // ultima clip programmata (della sessione corrente)
     switchPending: false,        // nuova sessione: passa alla sua prima clip appena pronta
     smoothW: 0,
     targetW: 0,
+    energy: 0.7,
   };
 }
 
@@ -200,7 +208,7 @@ function disposeChannel(ch, fadeSec = 0.6) {
     try { fade(p.gain.gain, p.gain.gain.value, 0, now, fadeSec); p.src.stop(now + fadeSec + 0.05); } catch { /* ignore */ }
   }
   setTimeout(() => {
-    for (const n of [ch.filter, ch.gain, ch.panner, ch.send]) { try { n.disconnect(); } catch { /* ignore */ } }
+    for (const n of [ch.tap, ch.analyser, ch.filter, ch.gain, ch.panner, ch.send]) { try { n.disconnect(); } catch { /* ignore */ } }
   }, (fadeSec + 0.2) * 1000);
 }
 
@@ -276,7 +284,7 @@ function startClip(ch, clip, t, prev) {
   const src = new AudioBufferSourceNode(ctx, { buffer: clip.buffer });
   const g = new GainNode(ctx, { gain: 0 });
   src.connect(g);
-  g.connect(ch.filter);
+  g.connect(ch.tap);
   const fadeIn = prev ? crossfade : FIRST_FADE;
   fade(g.gain, 0, 1, t, fadeIn);
   if (prev) {
@@ -341,6 +349,10 @@ function applyState(state) {
     const ch = channels.get(st.id);
     if (!ch) continue;
     ch.title = st.title || ch.title;
+    // Energia chiesta dal server nel prompt ("Low/Medium/High energy"): quanto la musica
+    // può muovere i pallini. Un ambient a bassa energia li sfiora appena.
+    const m = /\b(low|medium|high)\s+energy\b/i.exec(st.prompt || '');
+    if (m) ch.energy = { low: 0.3, medium: 0.7, high: 1 }[m[1].toLowerCase()];
     const base = baseIndex(ch);
     for (const c of st.clips || []) {
       if (!ch.clips.has(c.index) && c.index > base) {
@@ -447,8 +459,147 @@ export function disposeAudio() {
 }
 
 // ------------------------------------------------------- frame by frame
+// ------------------------------------------------------ ritmo per i pallini
+// Ogni ancora ha un AnalyserNode. A ogni frame si misurano:
+//  - level:  inviluppo del volume, normalizzato (anche la musica quieta si muove)
+//  - beat:   impulso 0..1 sui colpi nei bassi (onset), che decade in fretta
+//  - age:    secondi dall'ultimo colpo (per l'onda che parte dall'ancora)
+//  - rhythm: 0..1, quanto gli attacchi nei bassi si ripetono a un periodo fisso
+//            (autocorrelazione: musica ritmica ~1, ambient e note sparse ~0)
+//  - hit:    forza dell'ultimo colpo già pesata per rhythm
+//  - fronts: gli ultimi FRONTS colpi [{ age, hit }]: ogni fronte d'onda viaggia
+//            per conto suo e non sparisce quando ne parte uno nuovo
+const BEAT_MIN_GAP = 0.28;      // s: al massimo ~210 colpi al minuto
+const BEAT_DECAY = 7;           // 1/s: quanto in fretta si spegne l'impulso
+const FRONTS = 8;               // fronti d'onda vivi insieme per ancora (anche a 200 BPM
+                                // il più vecchio, quando viene sostituito, è già spento)
+const FLUX_RATE = 50;           // campioni al secondo della curva degli attacchi
+const FLUX_LEN = 200;           // 4 s di storia
+
+function newBeatState(analyser) {
+  return {
+    freq: new Float32Array(analyser.frequencyBinCount),
+    time: new Float32Array(analyser.fftSize),
+    env: 0, peak: 1e-4,          // inviluppo del volume e suo massimo recente
+    low: 0, lowMean: 0, lowVar: 0,
+    level: 0, beat: 0, age: 99, sinceBeat: 99,
+    flux: new Float32Array(FLUX_LEN), fluxPos: 0, fluxAcc: 0, fluxClock: 0, acfClock: 0,
+    rhythm: 0, hit: 0,
+    fronts: Array.from({ length: FRONTS }, () => ({ age: 99, hit: 0 })),
+    frontNext: 0,
+  };
+}
+
+function analyzeChannel(ch, dt) {
+  const b = ch.beat;
+  for (const f of b.fronts) f.age = Math.min(f.age + dt, 99);
+  if (!ch.playing.length) {
+    b.level *= Math.exp(-dt * 3);
+    b.beat *= Math.exp(-dt * BEAT_DECAY);
+    b.age += dt;
+    b.sinceBeat += dt;
+    b.rhythm *= Math.exp(-dt / 3);
+    return;
+  }
+  const a = ch.analyser;
+  // Volume (RMS) con attacco rapido e rilascio lento, normalizzato sul massimo recente.
+  a.getFloatTimeDomainData(b.time);
+  let sum = 0;
+  for (let i = 0; i < b.time.length; i += 2) sum += b.time[i] * b.time[i];
+  const rms = Math.sqrt(sum / (b.time.length / 2));
+  const k = rms > b.env ? 1 - Math.exp(-dt / 0.03) : 1 - Math.exp(-dt / 0.18);
+  b.env += (rms - b.env) * k;
+  b.peak = Math.max(b.env, b.peak * Math.exp(-dt / 8), 0.01);
+  // Solo la parte sopra il "fondo" della traccia: così il respiro segue le dinamiche.
+  b.level = clamp((b.env / b.peak - 0.45) / 0.55, 0, 1);
+
+  // Energia dei bassi (~40-190 Hz): un colpo è un salto sopra la media recente.
+  a.getFloatFrequencyData(b.freq);
+  const binHz = ctx.sampleRate / a.fftSize;
+  const lo = Math.max(1, Math.floor(40 / binHz));
+  const hi = Math.max(lo + 1, Math.ceil(190 / binHz));
+  let low = 0;
+  for (let i = lo; i <= hi; i++) low += Math.pow(10, b.freq[i] / 20);
+  low /= (hi - lo + 1);
+  const rise = low - b.low;
+  b.low = low;
+  const m = 1 - Math.exp(-dt / 1.2);
+  const dev = low - b.lowMean;
+  b.lowMean += dev * m;
+  b.lowVar += (dev * dev - b.lowVar) * m;
+  const threshold = b.lowMean + 1.3 * Math.sqrt(b.lowVar);
+
+  b.sinceBeat += dt;
+  b.age += dt;
+  b.beat *= Math.exp(-dt * BEAT_DECAY);
+  if (low > threshold && rise > 0 && b.sinceBeat > BEAT_MIN_GAP && low > b.lowMean * 1.15) {
+    const strength = clamp((low - b.lowMean) / (Math.sqrt(b.lowVar) * 3 + 1e-6), 0.35, 1);
+    b.beat = Math.max(b.beat, strength);
+    b.hit = strength * b.rhythm * b.rhythm;
+    const f = b.fronts[b.frontNext];          // sostituisce il fronte più vecchio
+    f.age = 0;
+    f.hit = b.hit;
+    b.frontNext = (b.frontNext + 1) % FRONTS;
+    b.sinceBeat = 0;
+    b.age = 0;
+  }
+
+  // Curva degli attacchi (solo le salite dell'energia dei bassi), campionata a 50 Hz.
+  b.fluxAcc += Math.max(0, rise);
+  b.fluxClock += dt;
+  while (b.fluxClock >= 1 / FLUX_RATE) {
+    b.fluxClock -= 1 / FLUX_RATE;
+    b.flux[b.fluxPos] = b.fluxAcc;
+    b.fluxPos = (b.fluxPos + 1) % FLUX_LEN;
+    b.fluxAcc = 0;
+  }
+  // Ogni 0.25 s: autocorrelazione tra 0.3 e 1.2 s di ritardo (50-200 BPM).
+  b.acfClock += dt;
+  if (b.acfClock >= 0.25) {
+    b.acfClock = 0;
+    const peak = fluxPeriodicity(b);
+    const target = clamp((peak - 0.12) / 0.4, 0, 1);
+    b.rhythm += (target - b.rhythm) * (1 - Math.exp(-0.25 / 4));
+  }
+}
+
+function fluxPeriodicity(b) {
+  const x = b.flux, n = FLUX_LEN;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += x[i];
+  mean /= n;
+  let v = 0;
+  for (let i = 0; i < n; i++) v += (x[i] - mean) * (x[i] - mean);
+  if (v <= 1e-12) return 0;
+  let best = 0;
+  const minLag = Math.round(0.3 * FLUX_RATE), maxLag = Math.round(1.2 * FLUX_RATE);
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let r = 0;
+    for (let i = 0; i + lag < n; i++) {
+      // buffer circolare: si parte dal campione più vecchio (fluxPos)
+      const a = x[(b.fluxPos + i) % n] - mean;
+      const c = x[(b.fluxPos + i + lag) % n] - mean;
+      r += a * c;
+    }
+    r = (r / (n - lag)) / (v / n);
+    if (r > best) best = r;
+  }
+  return best;
+}
+
+/** Ritmo di ogni ancora, per animare i pallini: [{ id, pos, radius, level, beat, age, rhythm, hit, energy, fronts }] */
+export function getMusicPulse() {
+  return [...channels.values()].map(ch => ({
+    id: ch.id, pos: ch.pos, radius: ch.radius,
+    level: ch.beat.level, beat: ch.beat.beat, age: ch.beat.age,
+    rhythm: ch.beat.rhythm, hit: ch.beat.hit, energy: ch.energy,
+    fronts: ch.beat.fronts,
+  }));
+}
+
 export function updateAudio({ dt, cameraPos, cameraForward, cameraUp }) {
   if (!ctx || !channels.size) return;
+  for (const ch of channels.values()) analyzeChannel(ch, dt);
 
   // 1. Ascoltatore 3D (HRTF) dalla camera
   const L = ctx.listener;
