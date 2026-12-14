@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
-import { analyzeCloud, canStand, moodAt, reselectAnchors } from './analyze.js';
-import { initUI, isTypingInInput } from './ui.js';
 import { createFocus, FOCUS } from './focus.js';
 import { createDetailSampler } from './focusDetail.js';
+import { analyzeCloud, canStand, moodAt, reselectAnchors } from './analyze.js';
+import { initUI, isTypingInInput } from './ui.js';
 import { generateMusicProfile } from './profileGenerator.js';
 import {
   unlockAudio,
@@ -189,6 +189,10 @@ function updateDotSize() {
   u.uMaxSize.value = Math.max(minPx, Math.min(u.uSize.value / DOT_NEAR, hPx * DOT_MAX_VIEW, gpuMaxPoint));
   u.uSizeCap.value = Math.min(gpuMaxPoint, Math.max(u.uMaxSize.value, hPx * DOT_MAX_VIEW * FOCUS.BOOST));
 }
+
+// Gli aloni luminosi sulle ancore sono stati tolti: la funzione resta vuota
+// perché loadScene la chiama ancora (così si unisce senza conflitti con il branch audio).
+function disposeAnchorMarkers() {}
 
 function disposeCloud() {
   if (!currentCloudPoints) return;
@@ -378,6 +382,7 @@ async function loadScene(source = currentSource) {
   world = null;
   currentProfile = null;
   disposeAudio();
+  disposeAnchorMarkers();
   disposeCloud();
   ui.setAnchors([]);
   ui.setProfileInfo(null);
@@ -498,8 +503,8 @@ async function loadScene(source = currentSource) {
     partenza: world.start,
     punti: cloud.count,
     spaceFeatures: world.spaceFeatures,
-    anchors: world.anchors,
     oggetti: world.objects,
+    anchors: world.anchors,
     profile: currentProfile,
   });
 }
