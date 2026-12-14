@@ -156,7 +156,15 @@ The size of the player's body for collisions is in `canStand` in `src/analyze.js
 
 Remembering does not train any model. It uses:
 
-- **Stable Audio 3** by [Stability AI](https://stability.ai), the music generator. The code is in `stable-audio-3/`, imported with `git subtree` from [Stability-AI/stable-audio-3](https://github.com/Stability-AI/stable-audio-3) at commit `4007b6f`, unmodified (MIT License, see `stable-audio-3/LICENSE`). Our changes are in a separate commit: `optimized/mlx/infinite_radio.py` (endless music with crossfades), `optimized/mlx/image_to_music.py` (image to prompt with Qwen2.5-VL) and a small fix in `optimized/mlx/scripts/weights.py`. The weights are not in this repository: they are downloaded from [stabilityai/stable-audio-3-optimized](https://huggingface.co/stabilityai/stable-audio-3-optimized) and are covered by the [Stability AI Community License](https://stability.ai/license).
+- **Stable Audio 3** by [Stability AI](https://stability.ai), the music generator. The code is in `stable-audio-3/`, imported with `git subtree` from [Stability-AI/stable-audio-3](https://github.com/Stability-AI/stable-audio-3) at commit `4007b6f`, unmodified (MIT License, see `stable-audio-3/LICENSE`). Our changes are in a separate commit:
+  - `optimized/mlx/scripts/weights.py`: a small fix (broken links to the downloaded weights are resolved again). The server uses it.
+  - `optimized/mlx/infinite_radio.py` (endless music with crossfades) and `optimized/mlx/image_to_music.py` (image to prompt with Qwen2.5-VL): the prototypes the audio server grew from. The server does not run them: their ideas are rewritten in `server/remembering_audio/` (the endless radio in `sessions.py` and the browser's crossfades, the image reading in `composer.py`). They still work on their own, to try Stable Audio 3 from the terminal:
+    ```bash
+    cd stable-audio-3/optimized/mlx
+    ../../../server/.venv/bin/python infinite_radio.py   # endless music on this Mac's speakers (Ctrl+C to stop)
+    ../../../server/.venv/bin/python image_to_music.py   # asks for an image path, prints a prompt
+    ```
+  The rest is the original code: the server loads the models through `optimized/mlx/scripts/sa3_mlx.py`. The weights are not in this repository: they are downloaded from [stabilityai/stable-audio-3-optimized](https://huggingface.co/stabilityai/stable-audio-3-optimized) and are covered by the [Stability AI Community License](https://stability.ai/license).
 - **Qwen2.5-VL-3B-Instruct** by the Qwen team (Alibaba Cloud), in the 4-bit MLX version [mlx-community/Qwen2.5-VL-3B-Instruct-4bit](https://huggingface.co/mlx-community/Qwen2.5-VL-3B-Instruct-4bit), to read the place and write the prompts. Downloaded on first use; see its model card for the license.
 
 To update Stable Audio 3 from upstream:
