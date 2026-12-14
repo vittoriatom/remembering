@@ -39,8 +39,6 @@ let collisions = true;
 let eyeY = EYE_HEIGHT;
 let audioUnlocked = false;
 let currentCloudPoints = null;
-let anchorMarkers = [];
-let showAnchors = true;
 let loadGeneration = 0;
 let profileGeneration = 0;
 let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
@@ -120,69 +118,6 @@ function disposeCloud() {
   scene.remove(currentCloudPoints);
   currentCloudPoints.geometry.dispose();
   currentCloudPoints = null;
-}
-
-function createAnchorGlowTexture() {
-  const size = 64;
-  const cv = document.createElement('canvas');
-  cv.width = size; cv.height = size;
-  const ctx = cv.getContext('2d');
-  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  g.addColorStop(0.0, 'rgba(255, 246, 220, 0.95)');
-  g.addColorStop(0.22, 'rgba(255, 214, 140, 0.55)');
-  g.addColorStop(0.55, 'rgba(255, 185, 100, 0.14)');
-  g.addColorStop(1.0, 'rgba(255, 185, 100, 0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(cv);
-  return tex;
-}
-const anchorGlowTex = createAnchorGlowTexture();
-
-function disposeAnchorMarkers() {
-  for (const m of anchorMarkers) {
-    scene.remove(m.sprite);
-    m.sprite.material.dispose();
-  }
-  anchorMarkers = [];
-}
-
-function buildAnchorMarkers(anchors = []) {
-  disposeAnchorMarkers();
-  anchors.forEach((a, idx) => {
-    const mat = new THREE.SpriteMaterial({
-      map: anchorGlowTex,
-      color: 0xffd996,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const sprite = new THREE.Sprite(mat);
-    // se la sorgente è su un oggetto, il bagliore si appoggia appena sopra la sua superficie
-    const markerY = a.pos[1] + (a.source === 'object' ? 0.12 : -0.15);
-    sprite.position.set(a.pos[0], markerY, a.pos[2]);
-    sprite.scale.set(0.45, 0.45, 1);
-    sprite.visible = showAnchors;
-    scene.add(sprite);
-    anchorMarkers.push({ id: a.id, phase: idx * 1.6, sprite, baseY: markerY });
-  });
-}
-
-function updateAnchorMarkers(elapsed) {
-  if (!anchorMarkers.length) return;
-  const weights = getAnchorWeights();
-  const wMap = new Map(weights.map(x => [x.id, x.w]));
-  for (const m of anchorMarkers) {
-    m.sprite.visible = showAnchors;
-    if (!showAnchors) continue;
-    const w = wMap.get(m.id) || 0;
-    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 1.4 + m.phase);
-    const s = 0.38 + pulse * 0.09 + w * 0.28;
-    m.sprite.scale.set(s, s, 1);
-    m.sprite.position.y = m.baseY + Math.sin(elapsed * 0.9 + m.phase) * 0.04;
-    m.sprite.material.opacity = 0.28 + pulse * 0.12 + w * 0.48;
-  }
 }
 
 function addCloud(geometry) {
@@ -358,7 +293,6 @@ async function loadScene(source = currentSource) {
   world = null;
   currentProfile = null;
   disposeAudio();
-  disposeAnchorMarkers();
   disposeCloud();
   ui.setAnchors([]);
   ui.setProfileInfo(null);
@@ -417,7 +351,6 @@ async function loadScene(source = currentSource) {
   camera.position.set(world.start.x, eyeY, world.start.z);
   camera.rotation.set(0, world.start.yaw, 0);
   buildMinimap();
-  buildAnchorMarkers(world.anchors);
   ui.setAnchors(world.anchors);
   moodTimer = 1;
   modelLoaded = true;
@@ -602,10 +535,6 @@ addEventListener('keydown', e => {
     debug.textContent = isMuted ? 'Audio spento' : 'Audio acceso';
   }
   if (e.code === 'KeyM') minimap.style.display = minimap.style.display === 'none' ? 'block' : 'none';
-  if (e.code === 'KeyH') {
-    showAnchors = !showAnchors;
-    debug.textContent = showAnchors ? 'Aloni ancore 3D visibili' : 'Aloni ancore 3D nascosti';
-  }
   if (e.code === 'KeyF') dotMaterial.uniforms.uFogAmt.value = dotMaterial.uniforms.uFogAmt.value > 0 ? 0 : 0.85;
   if (e.code === 'KeyZ' || e.code === 'KeyX') {
     dotSize = e.code === 'KeyZ' ? Math.max(4, dotSize - 2) : Math.min(60, dotSize + 2);
@@ -698,18 +627,15 @@ function updateMusic(dt) {
 //  LOOP
 // =====================================================================
 const clock = new THREE.Clock();
-let elapsed = 0;
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.1);
-  elapsed += dt;
   if (controls.isLocked && modelLoaded) {
     const speed = (keys.ShiftLeft || keys.ShiftRight ? 6 : 3) * dt;
     move((keys.KeyW ? speed : 0) - (keys.KeyS ? speed : 0), (keys.KeyD ? speed : 0) - (keys.KeyA ? speed : 0));
     camera.position.y = eyeY;
   }
   updateMusic(dt);
-  updateAnchorMarkers(elapsed);
   drawMinimap();
   renderer.render(scene, camera);
 }
