@@ -1,5 +1,5 @@
 // =====================================================================
-//  INTERFACCIA OVERLAY (selezione modello .glb, qualità punti, stato)
+//  INTERFACCIA OVERLAY (selezione modello .glb, qualità punti, ricordo, stato audio)
 // =====================================================================
 
 // Tutti i .glb in public/: Vite li elenca da solo (e aggiorna l'elenco se ne aggiungi o togli uno)
@@ -37,6 +37,7 @@ export function initUI({
   onSelectModel,
   onRegenerate,
   onEnter,
+  onAccessCode,
 }) {
   const intro = document.getElementById('intro');
   const panel = document.getElementById('setup-panel');
@@ -49,6 +50,10 @@ export function initUI({
   const enterBtn = document.getElementById('enter-btn');
   const moodStatusEl = document.getElementById('mood-status');
   const statusEl = document.getElementById('load-status');
+  const serverEl = document.getElementById('server-status');
+  const codeRow = document.getElementById('code-row');
+  const codeInput = document.getElementById('code-input');
+  const codeBtn = document.getElementById('code-btn');
 
   let activeObjectUrl = null;
   let ready = false;
@@ -98,6 +103,16 @@ export function initUI({
   });
 
   memoryInput?.addEventListener('input', () => { dirty = true; });
+
+  const submitCode = e => {
+    e.stopPropagation();
+    e.preventDefault();
+    const code = codeInput?.value.trim();
+    if (code) onAccessCode?.(code);
+  };
+  codeBtn?.addEventListener('click', submitCode);
+  codeInput?.addEventListener('keydown', e => { if (e.key === 'Enter') submitCode(e); });
+  codeRow?.addEventListener('click', e => e.stopPropagation());
 
   regenBtn?.addEventListener('click', e => {
     e.stopPropagation();
@@ -149,25 +164,54 @@ export function initUI({
         badge.textContent = `${idx + 1}`;
         chip.appendChild(badge);
         chip.appendChild(document.createTextNode(a.title || a.id));
-        if (a.lead?.type) {
-          const voice = document.createElement('em');
-          voice.textContent = `(${a.lead.type})`;
-          chip.appendChild(voice);
+        if (a.prompt) chip.title = a.prompt;               // prompt di Stable Audio 3 al passaggio del mouse
+        if (a.clips) {
+          const st = document.createElement('em');
+          st.textContent = a.clips.length ? '♪' : '…';
+          chip.appendChild(st);
         }
         anchorsList.appendChild(chip);
       });
     },
-    setProfileInfo(info) {
+    setMusicState(state) {
       if (!moodStatusEl) return;
-      if (!info) { moodStatusEl.textContent = ''; return; }
-      const modeTag = info.source === 'gemini' ? 'Gemini Flash' : 'Modalità locale';
-      const warn = info.warning ? ` · ${info.warning}` : '';
-      moodStatusEl.textContent = `${modeTag} · ${info.moodLabel} · Tonica ${info.rootNote} · ${info.bpm} BPM${warn}`;
+      if (!state) { moodStatusEl.textContent = ''; return; }
+      if (state.streams?.length) this.setAnchors(state.streams);
+      const id = state.identity;
+      const parts = [];
+      if (id) {
+        parts.push(`Stable Audio 3 · ${id.genre} · ${id.mood.join(', ')} · ${id.key} · ${id.bpm} BPM`);
+        if (state.source === 'fallback') parts.push('senza Qwen-VL');
+      }
+      if (state.message && state.message !== 'In ascolto') parts.push(state.message);
+      if (state.warning) parts.push(state.warning);
+      moodStatusEl.textContent = parts.join(' · ');
+    },
+    setServerStatus(health, label) {
+      if (!serverEl) return;
+      const needCode = !!(health?.needsCode && !health.codeOk);
+      if (codeRow) codeRow.hidden = !needCode;
+      if (needCode) {
+        serverEl.textContent = codeInput?.value
+          ? "Codice d'accesso sbagliato: riprova"
+          : "Serve il codice d'accesso per ascoltare la musica";
+        serverEl.className = 'bad';
+      } else if (!health || health.unreachable) {
+        serverEl.textContent = `Server audio non raggiungibile su ${label}: avvialo con ./server/run.sh`;
+        serverEl.className = 'bad';
+      } else if (!health.ready) {
+        serverEl.textContent = health.error ? `Server audio: errore (${health.error})` : 'Server audio: carico Stable Audio 3...';
+        serverEl.className = health.error ? 'bad' : '';
+      } else {
+        const vlm = health.vlm ? ' + Qwen2.5-VL' : ' (senza Qwen-VL)';
+        serverEl.textContent = `Server audio pronto: ${health.model}${vlm}`;
+        serverEl.className = 'ok';
+      }
     },
     setGenerating(isGen) {
       if (!regenBtn) return;
       regenBtn.disabled = isGen || !ready;
-      regenBtn.textContent = isGen ? 'Genero...' : 'Rigenera musica';
+      regenBtn.textContent = isGen ? 'Compongo...' : 'Genera musica';
     },
     setLoading(message) {
       ready = false;
