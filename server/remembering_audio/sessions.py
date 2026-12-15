@@ -72,7 +72,7 @@ class ServerFull(Exception):
 
 class SessionManager:
     def __init__(self, engine: SA3Engine, composer: Composer, *, clip_seconds: float = 60.0,
-                 first_clip_seconds: float = 30.0, ahead: int = 2, crossfade: float = 6.0,
+                 first_clip_seconds: float = 20.0, ahead: int = 2, crossfade: float = 6.0,
                  idle_timeout: float = 45.0, max_sessions: int = 4, when_full: str = "refuse",
                  offload: bool = False):
         self.engine = engine
@@ -246,7 +246,10 @@ class SessionManager:
                 ahead = st.ready_ahead()
                 if ahead >= self.ahead:
                     continue
-                key = (ahead, -st.weight, s.created)
+                # Always finish clip 0 on every anchor before generating clip 1+
+                # (otherwise anchors already playing clip 0 have ahead==0 and starve the remaining ones).
+                needs_first = 0 if not st.clips else 1
+                key = (needs_first, ahead, -st.weight, s.created)
                 if best_key is None or key < best_key:
                     best, best_key = (s, st), key
         if best:
@@ -362,8 +365,8 @@ def _save_image(path: Path, data_url: str) -> Path | None:
             return None
         with Image.open(io.BytesIO(raw)) as img:
             img = img.convert("RGB")
-            img.thumbnail((768, 768))
-            img.save(path, "JPEG", quality=88)
+            img.thumbnail((512, 512))
+            img.save(path, "JPEG", quality=85)
         return path
     except Exception as err:
         print(f"[sessions] bad image {path.name}: {err}", flush=True)
