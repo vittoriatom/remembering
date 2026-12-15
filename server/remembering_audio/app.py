@@ -183,7 +183,7 @@ def main() -> None:
                     help="Stable Audio 3 model (sm-music is ~10x realtime on M1/M2; medium is slower, richer)")
     ap.add_argument("--steps", type=int, default=8, help="diffusion steps per clip")
     ap.add_argument("--clip-seconds", type=float, default=60.0, help="length of each clip (max 120 for sm-music)")
-    ap.add_argument("--first-clip-seconds", type=float, default=30.0, help="shorter first clip = music starts sooner")
+    ap.add_argument("--first-clip-seconds", type=float, default=20.0, help="shorter first clip = music starts sooner")
     ap.add_argument("--crossfade", type=float, default=6.0, help="crossfade between clips, done by the browser")
     ap.add_argument("--ahead", type=int, default=2, help="clips kept ready ahead of playback, per anchor")
     ap.add_argument("--vlm", default=DEFAULT_VLM, help="mlx-vlm vision model that writes the prompts")
@@ -204,7 +204,7 @@ def main() -> None:
     ram_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
     offload = args.offload == "always" or (args.offload == "auto" and ram_gb <= 16.5)
     engine = SA3Engine(dit=args.dit, steps=args.steps)
-    composer = Composer(model_id=args.vlm, enabled=not args.no_vlm)
+    composer = Composer(model_id=args.vlm, enabled=not args.no_vlm, keep_loaded=not offload)
     code = args.access_code
     if code == "off":
         code = None
