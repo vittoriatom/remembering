@@ -598,9 +598,9 @@ function looksLikeWall(cells, { nx, nz, cell, obst, furn, floorMask }) {
 
 function describeObject(o) {
   if (o.labelIt) return o.labelIt;   // riconosciuto dalla rete: il nome vero è più utile di una descrizione
-  const size = o.area < 0.6 ? 'piccolo oggetto' : o.area < 2.5 ? 'oggetto' : 'grande arredo';
-  const h = o.height > 1.3 ? ' alto' : o.height < 0.6 ? ' basso' : '';
-  const c = o.contrast > 0.6 ? (o.sat > 0.35 ? ' dai colori vivi' : ' che spicca') : '';
+  const size = o.area < 0.6 ? 'small object' : o.area < 2.5 ? 'object' : 'large piece of furniture';
+  const h = o.height > 1.3 ? ', tall' : o.height < 0.6 ? ', low' : '';
+  const c = o.contrast > 0.6 ? (o.sat > 0.35 ? ', vivid colours' : ', stands out') : '';
   return `${size}${h}${c}`;
 }
 
@@ -610,9 +610,9 @@ function describeObject(o) {
 //  (luce, calore, saturazione, apertura, dettaglio), in modo deterministico.
 // =====================================================================
 function describeZone(f) {
-  const light = f.bright > 0.62 ? 'luminosa' : f.bright < 0.38 ? 'in ombra' : 'raccolta';
-  const temp = f.warm > 0.6 ? 'calda' : f.warm < 0.4 ? 'fredda' : (f.detail > 0.55 ? 'ricca di dettagli' : 'aperta');
-  return `Zona ${light} e ${temp}`;
+  const light = f.bright > 0.62 ? 'bright' : f.bright < 0.38 ? 'shaded' : 'cosy';
+  const temp = f.warm > 0.6 ? 'warm' : f.warm < 0.4 ? 'cool' : (f.detail > 0.55 ? 'detailed' : 'open');
+  return `${light[0].toUpperCase() + light.slice(1)}, ${temp} zone`;
 }
 
 function moodDistance(a, b) {
@@ -734,8 +734,9 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
     if (p.length >= 2) { pool = p; break; }
   }
 
-  // Numero target di ancore (2-4) proporzionale alla superficie interna camminabile
-  const targetCount = insideArea < 20 || roomDiag < 8 ? 2 : insideArea < 70 ? 3 : 4;
+  // Numero target di ancore (2-5) proporzionale alla superficie interna camminabile:
+  // stanze piccole (aula 25.1.3, ~50 m²) = 2, case e appartamenti = 4, musei e spazi grandi = 5
+  const targetCount = roomDiag < 8 || insideArea < 70 ? 2 : insideArea < 400 ? 4 : 5;
   const minSep = Math.max(Math.min(2.0, roomDiag * 0.3), roomDiag * 0.18);
 
   // ---- OGGETTI: le sorgenti vanno sopra gli oggetti rilevanti, se ce ne sono abbastanza ----
@@ -756,7 +757,7 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
   }
   // tutto ciò che serve per scegliere le ancore resta in anchorCtx: quando il riconoscimento
   // degli oggetti aggiunge le etichette, reselectAnchors() le sceglie di nuovo
-  const anchorCtx = { pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye };
+  const anchorCtx = { insideArea, pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye };
   const anchors = buildAnchors(anchorCtx);
   return { spaceFeatures, anchors, objects, anchorCtx };
 }

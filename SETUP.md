@@ -80,7 +80,7 @@ http://localhost:8787        (questo Mac)
 http://192.168.1.20:8787     (altri computer sulla stessa rete)
 ```
 
-Sui client apri il secondo indirizzo in Chrome o Edge, metti le cuffie e clicca **Entra nello spazio**. La prima musica arriva dopo circa mezzo minuto.
+Sui client apri il secondo indirizzo in Chrome o Edge, metti le cuffie e clicca **Load the place** e poi **Enter the place**. La prima musica arriva dopo circa mezzo minuto.
 
 ## Avvii successivi
 

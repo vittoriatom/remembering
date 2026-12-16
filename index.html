@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -11,7 +11,7 @@
 
     #intro { position: fixed; inset: 0; display: flex; flex-direction: column;
              align-items: center; justify-content: center; text-align: center;
-             background: rgba(0,0,0,.76); cursor: pointer; padding: 24px; gap: 10px;
+             background: rgba(0,0,0,.76); cursor: default; padding: 24px; gap: 10px;
              overflow-y: auto; }
     #intro h1 { font: 400 52px Georgia, 'Times New Roman', serif; letter-spacing: .28em;
                 margin: 0 0 12px; padding-left: .28em; }
@@ -83,52 +83,41 @@
 <body>
   <div id="intro">
     <h1>REMEMBERING</h1>
-    <p class="go">Esplora uno spazio ricordato. Usa le cuffie.</p>
+    <p class="go">Explore a remembered place. Use headphones.</p>
 
     <div id="setup-panel">
       <div class="field">
-        <label for="model-select">Modello 3D (.glb)</label>
+        <label for="model-select">3D place (.glb)</label>
         <div class="row">
           <select id="model-select"></select>
           <label class="file-btn">
-            Carica .glb
+            Load .glb
             <input id="glb-file" type="file" accept=".glb" />
           </label>
         </div>
         <div id="file-name"></div>
       </div>
 
-      <div class="field" style="display: none">
-        <label for="quality-select">Qualità nuvola di punti</label>
-        <select id="quality-select"></select>
-      </div>
-
       <div class="field">
-        <label for="memory-input">Ricordo e indicazioni per la musica</label>
-        <textarea id="memory-input" rows="3" placeholder="Es. Luce calda del pomeriggio che filtra dalle finestre, odore di legno vecchio e un silenzio nostalgico..."></textarea>
-        <div class="hint">Conta più di ciò che il server legge nello spazio 3D.</div>
-      </div>
-
-      <div class="field">
-        <label>Ancore sonore (una radio per ancora)</label>
-        <div id="anchors-list"></div>
+        <label for="memory-input">Memory or musical directions (optional)</label>
+        <textarea id="memory-input" rows="3" placeholder="e.g. Warm afternoon light through the windows, the smell of old wood and a nostalgic silence..."></textarea>
+        <div class="hint">Any language works, Italian too. It counts more than what the server reads in the 3D space. Leave it empty and the music follows the place alone.</div>
       </div>
 
       <div class="actions-row">
-        <button id="regen-btn" type="button" disabled>Genera musica</button>
-        <button id="enter-btn" type="button" disabled>Caricamento...</button>
+        <button id="enter-btn" type="button">Load the place</button>
       </div>
       <div id="mood-status"></div>
-      <div id="load-status">Preparazione...</div>
-      <div id="server-status">Cerco il server audio...</div>
+      <div id="load-status">The 3D model is downloaded only when you press the button.</div>
+      <div id="server-status">Looking for the audio server...</div>
       <div id="code-row" class="row" hidden>
-        <input id="code-input" type="text" autocomplete="off" spellcheck="false" placeholder="Codice d'accesso">
-        <button id="code-btn" type="button">Usa codice</button>
+        <input id="code-input" type="text" autocomplete="off" spellcheck="false" placeholder="Access code">
+        <button id="code-btn" type="button">Use code</button>
       </div>
     </div>
 
-    <p>WASD per muoverti · mouse per guardare · Maiusc per correre</p>
-    <p>Z / X pallini · B pallini mossi dall'aria · M mappa · F nebbia · V audio · C muri · P debug · Esc menu</p>
+    <p>W A S D move · mouse look · Shift run</p>
+    <p>M map · V sound on/off · Esc back to this menu</p>
   </div>
   <div id="debug"></div>
   <div id="credit"></div>

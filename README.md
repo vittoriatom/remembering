@@ -45,7 +45,7 @@ npm run build          # builds the web page into dist/
 ./server/run.sh        # first run: creates server/.venv and downloads the models
 ```
 
-The server prints its address, for example `http://192.168.1.20:8787`. Open that address in the browser of any computer on the same network, write a memory of the place if you like, and click **Entra nello spazio**. The server needs about half a minute to read the place and compose the first clips; after that the music never stops.
+The server prints its address, for example `http://192.168.1.20:8787`. Open that address in the browser of any computer on the same network, write a memory of the place if you like, and click **Load the place** and then **Enter the place**. The server needs about half a minute to read the place and compose the first clips; after that the music never stops.
 
 To work on the page with live reload, keep the server running and start Vite in another terminal: `npm run dev` forwards `/api` to the server on the same Mac (`AUDIO_SERVER=http://192.168.1.20:8787 npm run dev` for a server on another computer). You can also point any page at a server with `?server=http://192.168.1.20:8787`.
 
@@ -80,26 +80,24 @@ http://localhost:5173/?model=other_model.glb
 | W A S D | Move |
 | Mouse | Look around |
 | Shift | Run |
-| Z / X | Smaller / larger dots |
-| B | Dots moving like air on or off |
 | M | Show or hide the minimap |
-| F | Fog on or off |
-| G | Focus effect on or off |
-| V | Audio on or off |
-| C | Walls on or off (use it if you get stuck) |
-| P | Print your position and the mood of the place |
-| Esc | Release the mouse and show the start screen |
+| V | Sound on or off |
+| Esc | Back to the start screen (the music fades out and stops) |
+
+The start screen has two steps: **Load the place** downloads and analyses the 3D model (nothing is downloaded before) and starts the music with the memory you wrote, which can be empty, in any language; **Enter the place** walks in. Coming back with Esc and entering again without changing anything resumes the same music at once; if you edit the memory or pick another place, new music is generated.
+
+For development, opening the page with `?dev=1` also enables Z / X (dot size), B (dots like air), F (fog), G (focus), C (walls on/off) and P (debug).
 
 ## How it works
 
 1. **Model to points.** The `.glb` model is loaded and points are sampled on its surfaces with Three.js `MeshSurfaceSampler`. Each point takes its colour from the texture (or the vertex colours) at that spot. The number of points follows the surface area of the model: 2,500 points per m², with at least 600,000 and at most 3,000,000.
 2. **Automatic analysis** (`src/analyze.js`). From the cloud of points the program finds the floor and ceiling height, rescales models in unusual units, builds a top-down grid of walls, furniture and free floor, keeps only the connected walkable areas, and chooses a starting point away from the walls, facing the longest view.
-It also places 2 to 4 sound sources (anchors), and both these and the starting point are kept inside the room: a spot only counts if it can be reached on foot from the start, is surrounded by walls in at least 75% of directions, and is at least 45 cm from walls and furniture. This way, floor scanned outside the walls (a terrace, a street past a door) never gets a source.
+It also places 2 to 5 sound sources (anchors: 2 in a small room like a classroom, 4 in a house, 5 in a museum-sized place), and both these and the starting point are kept inside the room: a spot only counts if it can be reached on foot from the start, is surrounded by walls in at least 75% of directions, and is at least 45 cm from walls and furniture. This way, floor scanned outside the walls (a terrace, a street past a door) never gets a source.
    **Objects.** Furniture is found on the top-down grid: groups of cells that are taller than the floor but do not reach the ceiling like walls do. Each object gets a relevance score (size, height, how much its colour stands out, how rich its shape is), and sound sources are placed on the most relevant ones. Then `src/detect.js` takes a few pictures of the textured model in front of these objects and runs YOLO11n (ONNX, in the browser) on them, so each object can also get a name. If recognition fails, only the shapes are used. Add `?detect=0` to the address to skip it.
 3. **Dot rendering.** A custom shader draws each point as a round dot. Size depends on distance, points facing the viewer are brighter, and fog fades the far field. The dot size is worked out from the average distance between points and from the window height: by default about a quarter of the surface stays empty between dots. Z / X change this between a dusty look and an almost solid, painted one, without going past either end.
    **Focus.** If you stop and look at something from close by (within about 2.5 m) for a moment, it comes into focus. When the point you look at belongs to an object, the whole object comes into focus; otherwise, a round patch of about 60 cm around it does. The points in that zone are sampled again from the original mesh, much denser (a few millimetres apart) and with their real colours, so the scan's texture shows through, while the rest of the room dims slightly. Looking away or stepping back brings the dots back. `src/focus.js` decides what you are looking at and when; `src/focusDetail.js` builds the dense points.
 4. **Navigation.** `PointerLockControls` provide mouse look and WASD. Movement is checked against the walkable grid, so you slide along walls instead of crossing them. The minimap is drawn from the same grid.
-5. **Sound anchors.** The analysis also picks 2 to 4 areas of the room that look different from each other (light, colour, openness, detail). Each one becomes a sound anchor.
+5. **Sound anchors.** The analysis also picks 2 to 5 areas of the place that look different from each other (light, colour, openness, detail). Each one becomes a sound anchor.
 6. **Reading the place** (`src/snapshots.js`, `server/remembering_audio/composer.py`). The page renders the dots from the starting point and, for each anchor, in four directions, and sends these images to the server with the memory you wrote and the measured colours. On the server, Qwen2.5-VL first decides one musical identity for the whole place (genre, one mood, key, tempo), then a layer for each anchor. Your words count more than the images. The prompts for Stable Audio 3 are assembled by code from these answers, so every anchor shares the same genre, mood, key and tempo, and a prompt never mixes opposite moods such as happy and sad.
 7. **Endless music** (`server/remembering_audio/sessions.py`, `sa3_engine.py`). Stable Audio 3 (`sm-music`, about 10× faster than real time on an M2) stays loaded on the server and generates clips of one minute for each anchor, keeping two clips ready ahead of what you are hearing.
 8. **Listening** (`src/audioClient.js`). The page downloads the clips (MP3, about 1 MB per minute) and joins them with a crossfade. Each anchor plays from its place in the room through a 3D headphone panner (HRTF): as you walk towards an anchor and look at it, its music grows louder and clearer; far away it stays faint and muffled, like music from another room. If a clip is late, the current one repeats, so there is never silence.

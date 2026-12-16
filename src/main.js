@@ -11,7 +11,8 @@ import {
   checkServer,
   serverLabel,
   setAccessCode,
-  unlockAudio,
+  pauseAudio,
+  resumeAudio,
   startSession,
   hasSession,
   updateAudio,
@@ -38,6 +39,9 @@ const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in pun
 // riconoscimento degli oggetti con la rete neurale: si spegne con ?detect=0
 const DETECT_OBJECTS = new URLSearchParams(location.search).get('detect') !== '0';
 const DEBUG_DETECT = new URLSearchParams(location.search).has('debugdetect');   // tiene le foto in window.rememberingDetect
+// Tasti: i visitatori hanno solo quelli essenziali (WASD, Maiusc, M mappa, V audio, Esc).
+// Gli altri (Z/X, B, F, G, C, P) restano per chi sviluppa: si attivano aprendo la pagina con ?dev=1
+const DEV_KEYS = new URLSearchParams(location.search).has('dev');
 
 // =====================================================================
 //  STATO
@@ -57,6 +61,8 @@ let currentCloudPoints = null;
 let loadGeneration = 0;
 let musicGeneration = 0;
 let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
+let needsLoad = true;             // il .glb si scarica solo quando si preme "Load the place", non all'apertura della pagina
+let readySummary = '';
 
 // =====================================================================
 //  SCENA
@@ -385,7 +391,7 @@ async function meshToPoints(root, onProgress, isCancelled) {
     if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // molte scansioni non hanno le normali
     meshes.push(o);
   });
-  if (!meshes.length) throw new Error('nessuna mesh nel file');
+  if (!meshes.length) throw new Error('no mesh in the file');
   const areas = meshes.map(meshArea);
   const totalArea = areas.reduce((s, x) => s + x, 0);
   // numero di punti calcolato dalla superficie del modello, tra MIN_POINTS e MAX_POINTS
@@ -506,23 +512,23 @@ async function loadScene(source = currentSource) {
   let gltfRoot = null;              // la mesh resta in memoria fino al riconoscimento degli oggetti
   try {
     if (!source.isBlob) {
-      setStatus(`Verifico ${source.name}...`);
+      setStatus(`Checking ${source.name}...`);
       const head = await fetch(source.url, { method: 'HEAD' });
       if (isCancelled()) return;
       const type = head.headers.get('content-type') || '';
-      if (!head.ok || type.includes('html')) throw new Error('modello non trovato');
+      if (!head.ok || type.includes('html')) throw new Error('model not found');
     }
-    setStatus(`Scarico ${source.name}...`);
+    setStatus(`Downloading ${source.name}...`);
     const gltf = await loadGLB(source.url, xhr => {
       if (!isCancelled() && xhr.total) {
-        setStatus(`Scarico ${source.name}... ${Math.round(xhr.loaded / xhr.total * 100)}%`);
+        setStatus(`Downloading ${source.name}... ${Math.round(xhr.loaded / xhr.total * 100)}%`);
       }
     });
     if (isCancelled()) { disposeGltfScene(gltf.scene); return; }
     gltf.scene.updateMatrixWorld(true);
     cloud = await meshToPoints(
       gltf.scene,
-      f => setStatus(`Preparo i punti... ${Math.round(f * 100)}%`),
+      f => setStatus(`Preparing the points... ${Math.round(f * 100)}%`),
       isCancelled,
     );
     if (isCancelled() || !cloud) { disposeGltfScene(gltf.scene); return; }
@@ -531,11 +537,11 @@ async function loadScene(source = currentSource) {
     if (isCancelled()) return;
     console.error(err);
     usedDemo = true;
-    setStatus(`Modello non caricato (${err.message || err}): stanza di prova`);
+    setStatus(`Model not loaded (${err.message || err}): test room`);
     cloud = makeDemoCloud();
   }
 
-  setStatus('Analizzo lo spazio...');
+  setStatus('Analysing the place...');
   await nextFrame();
   if (isCancelled()) { disposeGltfScene(gltfRoot); return; }
   world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
@@ -560,13 +566,13 @@ async function loadScene(source = currentSource) {
         if (res.labeled) reselectAnchors(world);
         world.detection = res;
         if (DEBUG_DETECT) window.rememberingDetect = res;
-        console.log('Riconoscimento oggetti:', {
-          viste: res.views, riquadri: res.detections, etichettati: res.labeled, ms: res.ms,
-          oggetti: world.objects.filter(o => o.label).map(o => `${o.labelIt} (${o.labelScore.toFixed(2)})`),
+        console.log('Object recognition:', {
+          views: res.views, boxes: res.detections, labelled: res.labeled, ms: res.ms,
+          objects: world.objects.filter(o => o.label).map(o => `${o.labelIt} (${o.labelScore.toFixed(2)})`),
         });
       }
     } catch (err) {
-      console.warn('Riconoscimento oggetti non disponibile, uso solo la geometria:', err);
+      console.warn('Object recognition not available, using the geometry only:', err);
     }
   }
   // la mesh resta in memoria (solo lato CPU) per i punti fitti della messa a fuoco
@@ -598,24 +604,24 @@ async function loadScene(source = currentSource) {
   const ptsK = Math.round(cloud.count / 1000);
   const nAnc = world.anchors.length;
   const vol = Math.round(world.spaceFeatures.volume);
-  ui.setReady(usedDemo
-    ? `Stanza di prova · ${ptsK}k punti · ${nAnc} ancore`
-    : `${source.name} · ${ptsK}k punti · ~${vol} m³ · ${nAnc} ancore`);
+  readySummary = usedDemo
+    ? `Test room · ${ptsK}k points · ${nAnc} sound sources`
+    : `${source.name} · ${ptsK}k points · ~${vol} m³ · ${nAnc} sound sources`;
+  ui.setReady(readySummary);
   if (MODEL_CREDIT) document.getElementById('credit').textContent = MODEL_CREDIT;
 
-  // La musica si genera sul server quando entri (o con "Genera musica"):
-  // così il ricordo scritto nel frattempo entra nel primo prompt.
+  // La musica la genera startPlace() subito dopo il caricamento, col ricordo scritto fino a quel momento.
   ui.markDirty();
 
-  console.log('Analisi:', {
-    modello: source.name,
-    scala: world.scale,
-    pavimento: world.floorY.toFixed(2),
-    soffitto: world.ceilY.toFixed(2),
-    partenza: world.start,
-    punti: cloud.count,
+  console.log('Analysis:', {
+    model: source.name,
+    scale: world.scale,
+    floor: world.floorY.toFixed(2),
+    ceiling: world.ceilY.toFixed(2),
+    start: world.start,
+    points: cloud.count,
     spaceFeatures: world.spaceFeatures,
-    oggetti: world.objects,
+    objects: world.objects,
     anchors: world.anchors,
   });
 }
@@ -716,27 +722,44 @@ const clearKeys = () => { for (const k of Object.keys(keys)) keys[k] = false; };
 const ui = initUI({
   initialModel: INITIAL_MODEL,
   onSelectModel(source) {
-    loadScene(source);
-  },
-  async onRegenerate() {
-    if (!modelLoaded || !world) return;
-    await generateMusic();
+    // niente download adesso: il nuovo modello si carica quando si preme il pulsante
+    currentSource = source;
+    needsLoad = true;
+    ui.setIdle();
   },
   async onEnter() {
+    if (needsLoad) { await startPlace(); return; }       // prima pressione: scarica e prepara
     if (!modelLoaded || !world) return;
-    controls.lock();
-    try {
-      await unlockAudio();
-    } catch (err) {
-      console.error('Errore audio:', err);
-    }
-    if (ui.isDirty() || !hasSession()) await generateMusic();
+    await enterWorld();                                  // seconda: entra (serve un gesto dell'utente per il PointerLock)
   },
   onAccessCode(code) {
     setAccessCode(code);
     refreshServerStatus();
   },
 });
+
+// Scarica e analizza il modello, poi avvia la musica: il ricordo (anche vuoto) è quello scritto
+// fino a questo momento, perché l'utente ha premuto il pulsante apposta.
+async function startPlace() {
+  const mine = loadGeneration + 1;                       // loadScene() ne è la prossima generazione
+  await loadScene(currentSource);
+  if (!modelLoaded || loadGeneration !== mine) return;   // annullato da un altro caricamento
+  needsLoad = false;
+  await generateMusic();
+}
+
+// Entra nello spazio. Se la musica c'è già e il ricordo non è cambiato (ad esempio si torna dal menu
+// con Esc) riprende subito dal punto in cui si era fermata; altrimenti la rigenera.
+async function enterWorld() {
+  controls.lock();
+  const regenerate = ui.isDirty() || !hasSession();
+  try {
+    await resumeAudio({ fresh: regenerate });
+  } catch (err) {
+    console.error('Audio error:', err);
+  }
+  if (regenerate) await generateMusic();
+}
 
 // Stato del server audio nel pannello (riprova finché non risponde)
 let serverTimer = null;
@@ -750,12 +773,18 @@ async function refreshServerStatus() {
 refreshServerStatus();
 
 controls.addEventListener('lock', () => ui.setVisible(false));
-controls.addEventListener('unlock', () => { clearKeys(); ui.setVisible(true); });
+controls.addEventListener('unlock', () => {
+  clearKeys();
+  pauseAudio();                                          // fade-out e stop: la musica non continua dietro al menu
+  ui.setVisible(true);
+  if (modelLoaded && !needsLoad) ui.setReady(readySummary, 'Back to the place');
+});
 addEventListener('blur', clearKeys);
 
 addEventListener('keydown', e => {
   if (isTypingInInput(e)) return;
   keys[e.code] = true;
+  if (!DEV_KEYS && e.code !== 'KeyM' && e.code !== 'KeyV') return;   // solo i tasti essenziali (vedi DEV_KEYS)
   if (e.code === 'KeyP') {
     const p = camera.position;
     const m = mood;
@@ -765,25 +794,25 @@ addEventListener('keydown', e => {
       : '';
     const id = musicState?.identity;
     const moodTxt = id ? ` · ${id.mood.join(', ')} (${id.key}, ${id.bpm} BPM)` : '';
-    debug.textContent = `Pos [${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}] · luce ${m.bright.toFixed(2)} caldo ${m.warm.toFixed(2)} open ${m.open.toFixed(2)} dett ${m.detail.toFixed(2)}${wTxt}${moodTxt}`;
+    debug.textContent = `Pos [${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}] · light ${m.bright.toFixed(2)} warm ${m.warm.toFixed(2)} open ${m.open.toFixed(2)} detail ${m.detail.toFixed(2)}${wTxt}${moodTxt}`;
     console.log(debug.textContent);
   }
   if (e.code === 'KeyC') {
     collisions = !collisions;
-    debug.textContent = collisions ? 'Muri attivi' : 'Muri disattivati (puoi attraversare tutto)';
+    debug.textContent = collisions ? 'Walls on' : 'Walls off (you can walk through everything)';
   }
   if (e.code === 'KeyB') {
     dotMotion = !dotMotion;
-    debug.textContent = dotMotion ? 'Pallini come aria: attivi' : 'Pallini fermi';
+    debug.textContent = dotMotion ? 'Dots like air: on' : 'Dots still';
   }
   if (e.code === 'KeyV') {
     const isMuted = toggleMute();
-    debug.textContent = isMuted ? 'Audio spento' : 'Audio acceso';
+    debug.textContent = isMuted ? 'Sound off' : 'Sound on';
   }
   if (e.code === 'KeyM') minimap.style.display = minimap.style.display === 'none' ? 'block' : 'none';
   if (e.code === 'KeyG') {
     focusOn = !focusOn;
-    debug.textContent = focusOn ? 'Messa a fuoco attiva' : 'Messa a fuoco spenta';
+    debug.textContent = focusOn ? 'Focus on' : 'Focus off';
   }
   if (e.code === 'KeyF') dotMaterial.uniforms.uFogAmt.value = dotMaterial.uniforms.uFogAmt.value > 0 ? 0 : 0.85;
   if (e.code === 'KeyZ' || e.code === 'KeyX') {
@@ -791,7 +820,7 @@ addEventListener('keydown', e => {
     dotScale = THREE.MathUtils.clamp(dotScale * f, DOT_SCALE_MIN, DOT_SCALE_MAX);
     updateDotSize();
     const pct = Math.round((Math.log(dotScale / DOT_SCALE_MIN) / Math.log(DOT_SCALE_MAX / DOT_SCALE_MIN)) * 100);
-    debug.textContent = `Pallini: ${pct}%`;
+    debug.textContent = `Dots: ${pct}%`;
   }
 });
 addEventListener('keyup', e => (keys[e.code] = false));
@@ -841,9 +870,8 @@ async function generateMusic() {
   const loadGen = loadGeneration;
   ui.setGenerating(true);
   ui.clearDirty();
-  setAudioHud('Leggo lo spazio...');
+  setAudioHud('Reading the place...');
   try {
-    try { await unlockAudio(); } catch { /* il contesto audio partirà al prossimo click */ }
     const views = captureViews({
       renderer, scene, material: dotMaterial, world, eyeY,
       hide: detailPoints ? [detailPoints] : [],
@@ -857,15 +885,15 @@ async function generateMusic() {
       onState: s => onMusicState(s, gen),
     });
     if (gen !== musicGeneration) return;
-    console.log('Sessione audio', state.id);
+    console.log('Audio session', state.id);
   } catch (err) {
     if (gen !== musicGeneration) return;
-    console.error('Errore server audio:', err);
+    console.error('Audio server error:', err);
     ui.markDirty();
     ui.setGenerating(false);
     const msg = err.status
-      ? `Errore dal server audio: ${err.message}`
-      : `Server audio non raggiungibile (${err.message || err})`;
+      ? `Audio server error: ${err.message}`
+      : `Audio server not reachable (${err.message || err})`;
     ui.setMusicState({ status: 'offline', message: msg });
     setAudioHud(msg);
     refreshServerStatus();
@@ -1075,7 +1103,7 @@ function animate() {
   renderer.render(scene, camera);
 }
 animate();
-loadScene();
+// Il modello NON si carica qui: parte quando l'utente preme "Load the place" (vedi startPlace).
 
 window.remembering = { audio: getAudioDebug, pulse: getMusicPulse };   // debug da console
 

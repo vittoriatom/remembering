@@ -1,5 +1,5 @@
 // =====================================================================
-//  INTERFACCIA OVERLAY (selezione modello .glb, qualità punti, ricordo, stato audio)
+//  INTERFACCIA OVERLAY (selezione modello .glb, ricordo, stato audio)
 // =====================================================================
 
 // Tutti i .glb in public/: Vite li elenca da solo (e aggiorna l'elenco se ne aggiungi o togli uno)
@@ -10,8 +10,8 @@ const DEFAULT_MODEL = 'render_gtahouse.glb';
 
 // Nomi più leggibili per i modelli che conosciamo; gli altri prendono il nome dal file
 const MODEL_LABELS = {
-  'render_gtahouse.glb': 'Casa GTA',
-  'render_museo.glb': 'Museo',
+  'render_gtahouse.glb': 'GTA house',
+  'render_museo.glb': 'Museum',
 };
 
 function labelFromFile(file) {
@@ -35,7 +35,6 @@ export function isTypingInInput(event) {
 export function initUI({
   initialModel = DEFAULT_MODEL,
   onSelectModel,
-  onRegenerate,
   onEnter,
   onAccessCode,
 }) {
@@ -45,8 +44,7 @@ export function initUI({
   const fileInput = document.getElementById('glb-file');
   const fileNameLabel = document.getElementById('file-name');
   const memoryInput = document.getElementById('memory-input');
-  const anchorsList = document.getElementById('anchors-list');
-  const regenBtn = document.getElementById('regen-btn');
+  const anchorsList = document.getElementById('anchors-list');   // non c'è più nella pagina: setAnchors non fa nulla
   const enterBtn = document.getElementById('enter-btn');
   const moodStatusEl = document.getElementById('mood-status');
   const statusEl = document.getElementById('load-status');
@@ -56,7 +54,7 @@ export function initUI({
   const codeBtn = document.getElementById('code-btn');
 
   let activeObjectUrl = null;
-  let ready = false;
+  let busy = false;                 // sta caricando: il pulsante non si può premere
   let dirty = false;
 
   // Popola i preset disponibili in public/
@@ -90,7 +88,7 @@ export function initUI({
     revokeActiveObjectUrl();
     fileInput.value = '';
     fileNameLabel.textContent = '';
-    onSelectModel({ url: '/' + file, name: file, isBlob: false });
+    onSelectModel({ url: '/' + file, name: file, isBlob: false });   // il modello non si scarica ora, ma quando si preme il pulsante
   });
 
   fileInput.addEventListener('change', () => {
@@ -114,21 +112,11 @@ export function initUI({
   codeInput?.addEventListener('keydown', e => { if (e.key === 'Enter') submitCode(e); });
   codeRow?.addEventListener('click', e => e.stopPropagation());
 
-  regenBtn?.addEventListener('click', e => {
-    e.stopPropagation();
-    if (!ready) return;
-    onRegenerate?.();
-  });
-
+  // Si entra solo col pulsante: un clic sullo sfondo del menu non fa più niente
+  // (prima faceva partire subito lo spazio e la musica per sbaglio).
   enterBtn.addEventListener('click', e => {
     e.stopPropagation();
-    if (!ready) return;
-    onEnter();
-  });
-
-  // Mantiene il comportamento originale: cliccando sullo sfondo dell'overlay si entra subito
-  intro.addEventListener('click', () => {
-    if (!ready) return;
+    if (busy) return;
     onEnter();
   });
 
@@ -153,7 +141,7 @@ export function initUI({
       if (!anchors.length) {
         const empty = document.createElement('span');
         empty.className = 'anchor-chip';
-        empty.textContent = 'Analisi in corso...';
+        empty.textContent = 'Analysing...';
         anchorsList.appendChild(empty);
         return;
       }
@@ -181,9 +169,9 @@ export function initUI({
       const parts = [];
       if (id) {
         parts.push(`Stable Audio 3 · ${id.genre} · ${id.mood.join(', ')} · ${id.key} · ${id.bpm} BPM`);
-        if (state.source === 'fallback') parts.push('senza Qwen-VL');
+        if (state.source === 'fallback') parts.push('without Qwen-VL');
       }
-      if (state.message && state.message !== 'In ascolto') parts.push(state.message);
+      if (state.message && state.message !== 'Listening') parts.push(state.message);
       if (state.warning) parts.push(state.warning);
       moodStatusEl.textContent = parts.join(' · ');
     },
@@ -193,38 +181,39 @@ export function initUI({
       if (codeRow) codeRow.hidden = !needCode;
       if (needCode) {
         serverEl.textContent = codeInput?.value
-          ? "Codice d'accesso sbagliato: riprova"
-          : "Serve il codice d'accesso per ascoltare la musica";
+          ? 'Wrong access code: try again'
+          : 'The access code is needed to hear the music';
         serverEl.className = 'bad';
       } else if (!health || health.unreachable) {
-        serverEl.textContent = `Server audio non raggiungibile su ${label}: avvialo con ./server/run.sh`;
+        serverEl.textContent = `Audio server not reachable at ${label}: start it with ./server/run.sh`;
         serverEl.className = 'bad';
       } else if (!health.ready) {
-        serverEl.textContent = health.error ? `Server audio: errore (${health.error})` : 'Server audio: carico Stable Audio 3...';
+        serverEl.textContent = health.error ? `Audio server: error (${health.error})` : 'Audio server: loading Stable Audio 3...';
         serverEl.className = health.error ? 'bad' : '';
       } else {
-        const vlm = health.vlm ? ' + Qwen2.5-VL' : ' (senza Qwen-VL)';
-        serverEl.textContent = `Server audio pronto: ${health.model}${vlm}`;
+        const vlm = health.vlm ? ' + Qwen2.5-VL' : ' (without Qwen-VL)';
+        serverEl.textContent = `Audio server ready: ${health.model}${vlm}`;
         serverEl.className = 'ok';
       }
     },
-    setGenerating(isGen) {
-      if (!regenBtn) return;
-      regenBtn.disabled = isGen || !ready;
-      regenBtn.textContent = isGen ? 'Compongo...' : 'Genera musica';
+    setGenerating() { /* il testo di stato (setMusicState) basta: non c'è più un pulsante "Genera musica" */ },
+    // Fasi del pulsante: idle ("Load the place") → loading → ready ("Enter the place")
+    setIdle(message) {
+      busy = false;
+      enterBtn.disabled = false;
+      enterBtn.textContent = 'Load the place';
+      statusEl.textContent = message || 'The 3D model is downloaded only when you press the button.';
     },
     setLoading(message) {
-      ready = false;
+      busy = true;
       enterBtn.disabled = true;
-      if (regenBtn) regenBtn.disabled = true;
-      enterBtn.textContent = 'Caricamento...';
-      statusEl.textContent = message || 'Caricamento modello...';
+      enterBtn.textContent = 'Loading...';
+      statusEl.textContent = message || 'Loading the place...';
     },
-    setReady(summary) {
-      ready = true;
+    setReady(summary, label = 'Enter the place') {
+      busy = false;
       enterBtn.disabled = false;
-      if (regenBtn) regenBtn.disabled = false;
-      enterBtn.textContent = 'Entra nello spazio';
+      enterBtn.textContent = label;
       statusEl.textContent = summary || '';
     },
     setVisible(visible) {

@@ -478,7 +478,7 @@ def fallback_layer(f: dict | None, idx: int, identity: dict | None = None, ancho
         if sat > 0.6:
             inst.append("kalimba")
         energy = "low" if float(f.get("detail", 0.4)) < 0.5 else "medium"
-    title = _clean(anchor_title, 40) or f"Zona {idx + 1}"
+    title = _clean(anchor_title, 40) or f"Zone {idx + 1}"
     return {"title": title, "instruments": inst, "texture": "", "energy": energy}
 
 
@@ -592,8 +592,7 @@ class Composer:
             "- Pick ONE coherent genre, mood, key (note + major/minor) and BPM shared by all zones.\n"
             "- Never mix opposite moods (e.g. happy and sad). Instrumental only, no vocals.\n"
             "- Every zone layer must use DIFFERENT instruments from the other zones while belonging to the same piece.\n"
-            "- Write each zone 'title' in the same language as the visitor's memory (English if empty, 2-3 evocative words); "
-            "write ALL other values in ENGLISH.\n"
+            "- Write EVERYTHING in ENGLISH, including each zone 'title' (2-3 evocative words), even if the visitor's memory is in Italian.\n"
             "- Keep each 'texture' short (at most 6 words, no full sentences).\n\n"
             "Reply with JSON ONLY using this exact structure:\n"
             '{"identity": {"genre": "<specific genre>", "mood": ["<adj1>", "<adj2>"], '
@@ -738,10 +737,10 @@ class Composer:
                 raise
             except Exception as err:                      # model missing, out of memory, ...
                 self.last_error = str(err)
-                warnings.append(f"Qwen-VL non disponibile ({err.__class__.__name__}): prompt dal solo spazio")
+                warnings.append(f"Qwen-VL not available ({err.__class__.__name__}): prompts from the place only")
                 print(f"[composer] {warnings[-1]}: {err}", flush=True)
         elif self.enabled:
-            warnings.append("mlx-vlm non installato: prompt dal solo spazio")
+            warnings.append("mlx-vlm not installed: prompts from the place only")
 
         if identity is None:
             identity = fallback_identity(space, memory)
@@ -792,7 +791,7 @@ class Composer:
         try:
             # Single combined VLM call for identity + all 2-4 anchor layers (~3-4x faster
             # than 5 sequential calls, and lets the model diversify all zones together).
-            step("Compongo lo spazio e le zone...")
+            step("Composing the place and its zones...")
             use_global_img = not (memory and (signal["valence"] or signal["arousal"]))
             g_img = images.get("global") if use_global_img else None
             prompt = self._combined_prompt(memory, space, anchors, bool(g_img), signal)
