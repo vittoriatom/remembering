@@ -54,7 +54,7 @@ class Session:
     images: dict[str, Path]
     workdir: Path
     status: str = "queued"     # queued | composing | generating | stopped | error
-    message: str = "In coda..."
+    message: str = "Queued..."
     identity: dict | None = None
     source: str = ""
     warning: str | None = None
@@ -126,7 +126,7 @@ class SessionManager:
                 shutil.rmtree(workdir, ignore_errors=True)    # someone else took the last slot meanwhile
                 raise ServerFull(self.max_sessions)
             while len(live) >= self.max_sessions:
-                self._stop(live.pop(0), "Sostituita da una sessione più recente")
+                self._stop(live.pop(0), "Replaced by a newer session")
             self.sessions[sid] = session
             self.wake.notify_all()
         return session
@@ -152,7 +152,7 @@ class SessionManager:
                     st.weight = max(0.0, min(1.0, float(w)))
             self.wake.notify_all()
 
-    def stop(self, session: Session, reason: str = "Fermata dal client") -> None:
+    def stop(self, session: Session, reason: str = "Stopped by the client") -> None:
         with self.lock:
             self._stop(session, reason)
 
@@ -280,12 +280,12 @@ class SessionManager:
                 traceback.print_exc()
                 with self.lock:
                     session.status = "error"
-                    session.message = f"Errore del server: {err.__class__.__name__}: {err}"
+                    session.message = f"Server error: {err.__class__.__name__}: {err}"
 
     def _compose(self, session: Session) -> None:
         with self.lock:
             session.status = "composing"
-            session.message = "Il server legge lo spazio..."
+            session.message = "Reading the place..."
 
         def progress(msg: str) -> None:
             with self.lock:
@@ -306,7 +306,7 @@ class SessionManager:
             if not self.engine.ready:
                 with self.lock:
                     if session.status == "composing":
-                        session.message = "Ricarico Stable Audio 3..."
+                        session.message = "Reloading Stable Audio 3..."
                 self.engine.load()
         with self.lock:
             if session.status != "composing":     # stopped while composing
@@ -320,7 +320,7 @@ class SessionManager:
                     st.prompt = layer["prompt"]
                     st.title = layer.get("title") or st.title
             session.status = "generating"
-            session.message = "Genero la musica..."
+            session.message = "Generating the music..."
             print(f"[sessions] {session.id} composed in {result['seconds']}s via {result['source']}", flush=True)
             for st in session.streams.values():
                 print(f"   {st.anchor_id} «{st.title}»: {st.prompt}", flush=True)
@@ -345,7 +345,7 @@ class SessionManager:
             session.audio_seconds += seconds
             ready = sum(1 for st in session.streams.values() if st.clips)
             total = len(session.streams)
-            session.message = ("In ascolto" if ready == total
+            session.message = ("Listening" if ready == total
                                else f"Prime clip pronte: {ready}/{total}")
         print(f"[sessions] {session.id} {stream.anchor_id} clip {index} ({seconds:.0f}s) in {took:.1f}s", flush=True)
 

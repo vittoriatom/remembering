@@ -123,7 +123,7 @@ function ensureContext() {
   ctx = new AC({ latencyHint: 'playback' });
   const comp = new DynamicsCompressorNode(ctx, { threshold: -14, knee: 10, ratio: 3, attack: 0.01, release: 0.4 });
   comp.connect(ctx.destination);
-  master = new GainNode(ctx, { gain: muted ? 0 : 0.9 });
+  master = new GainNode(ctx, { gain: 0 });          // il volume sale solo quando si entra nello spazio (resumeAudio)
   master.connect(comp);
   convolver = new ConvolverNode(ctx, { buffer: makeImpulse(3.0) });
   convolver.connect(master);
@@ -227,7 +227,7 @@ async function fetchClip(clip, sessionId) {
     if (session?.id === sessionId) clip.bytes = bytes;
   } catch (err) {
     clip.failed = (clip.failed || 0) + 1;
-    console.warn(`Clip #${clip.index} non scaricata:`, err.message || err);
+    console.warn(`Clip #${clip.index} not downloaded:`, err.message || err);
   } finally {
     clip.loading = false;
   }
@@ -242,7 +242,7 @@ async function decodeClip(clip, sessionId) {
     if (session?.id === sessionId) clip.buffer = buffer;
   } catch (err) {
     clip.failed = (clip.failed || 0) + 1;
-    console.warn(`Clip #${clip.index} non decodificata:`, err.message || err);
+    console.warn(`Clip #${clip.index} not decoded:`, err.message || err);
   } finally {
     clip.decoding = false;
   }
@@ -386,10 +386,10 @@ async function poll() {
     if (err.status === 404 || err.status === 401) {
       stopPolling();
       session.onState?.({ id, status: 'lost', message: err.status === 401
-        ? "Codice d'accesso non più valido: inseriscilo di nuovo"
-        : 'Sessione scaduta sul server: rigenera la musica' });
+        ? 'Access code no longer valid: enter it again'
+        : 'Session expired on the server: the music will be generated again' });
     } else if (session.failures >= 2) {
-      session.onState?.({ ...(session.lastState || {}), id, status: 'offline', message: 'Server audio non raggiungibile' });
+      session.onState?.({ ...(session.lastState || {}), id, status: 'offline', message: 'Audio server unreachable' });
     }
   }
 }
@@ -448,7 +448,56 @@ export function hasSession() {
   return !!session;
 }
 
+// ------------------------------------------------- pausa (schermata iniziale)
+// Tornando al menu la musica sfuma e si ferma: il contesto audio viene sospeso, così le clip
+// restano esattamente dove sono. La sessione sul server resta viva (il polling continua e,
+// non avanzando la riproduzione, il server smette di generare oltre le clip già pronte):
+// rientrando senza cambiare nulla la musica riprende dallo stesso punto, nello stesso stile,
+// senza nuova generazione. Dopo IDLE_DISPOSE_MS di pausa la sessione viene chiusa.
+const PAUSE_FADE = 1.6;               // s: fade-out quando si torna al menu
+const RESUME_FADE = 2.2;              // s: fade-in quando si rientra
+const IDLE_DISPOSE_MS = 10 * 60 * 1000;
+let paused = false;
+let pauseTimer = 0;
+let idleTimer = 0;
+const masterTarget = () => (muted ? 0 : 0.9);
+
+function rampMaster(to, seconds) {
+  if (!ctx || !master) return;
+  const g = master.gain, now = ctx.currentTime;
+  if (g.cancelAndHoldAtTime) g.cancelAndHoldAtTime(now); else g.cancelScheduledValues(now);
+  g.setValueAtTime(g.value, now);
+  g.linearRampToValueAtTime(to, now + seconds);
+}
+
+export function pauseAudio() {
+  if (!ctx || paused || !channels.size) return;
+  paused = true;
+  clearTimeout(pauseTimer);
+  rampMaster(0, PAUSE_FADE);
+  pauseTimer = setTimeout(() => { if (paused && ctx.state === 'running') ctx.suspend().catch(() => {}); }, PAUSE_FADE * 1000 + 100);
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (paused) disposeAudio(); }, IDLE_DISPOSE_MS);
+}
+
+// fresh = true: la musica sta per essere rigenerata, quella vecchia non deve più suonare
+export async function resumeAudio({ fresh = false } = {}) {
+  ensureContext();
+  clearTimeout(pauseTimer);
+  clearTimeout(idleTimer);
+  if (fresh) {
+    for (const ch of channels.values()) disposeChannel(ch, 0.05);
+    channels.clear();
+  }
+  if (ctx.state !== 'running') await ctx.resume();
+  paused = false;
+  rampMaster(masterTarget(), RESUME_FADE);
+}
+
 export function disposeAudio() {
+  clearTimeout(pauseTimer);
+  clearTimeout(idleTimer);
+  paused = false;
   const id = session?.id;
   stopPolling();
   session = null;

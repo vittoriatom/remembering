@@ -34,14 +34,14 @@ const COCO = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'trai
 
 // solo le classi che hanno senso in un interno, con il nome italiano
 export const INDOOR_LABELS = {
-  'chair': 'sedia', 'couch': 'divano', 'bed': 'letto', 'dining table': 'tavolo', 'bench': 'panca',
-  'toilet': 'wc', 'sink': 'lavandino', 'tv': 'televisore', 'laptop': 'computer', 'keyboard': 'tastiera',
-  'mouse': 'mouse', 'remote': 'telecomando', 'cell phone': 'telefono', 'microwave': 'microonde',
-  'oven': 'forno', 'toaster': 'tostapane', 'refrigerator': 'frigorifero', 'book': 'libri',
-  'clock': 'orologio', 'vase': 'vaso', 'potted plant': 'pianta', 'bottle': 'bottiglie',
-  'wine glass': 'bicchieri', 'cup': 'tazze', 'bowl': 'ciotola', 'teddy bear': 'peluche',
-  'suitcase': 'valigia', 'backpack': 'zaino', 'handbag': 'borsa', 'umbrella': 'ombrello',
-  'sports ball': 'pallone', 'bicycle': 'bicicletta', 'skateboard': 'skateboard',
+  'chair': 'chair', 'couch': 'sofa', 'bed': 'bed', 'dining table': 'table', 'bench': 'bench',
+  'toilet': 'toilet', 'sink': 'sink', 'tv': 'television', 'laptop': 'laptop', 'keyboard': 'keyboard',
+  'mouse': 'mouse', 'remote': 'remote control', 'cell phone': 'phone', 'microwave': 'microwave',
+  'oven': 'oven', 'toaster': 'toaster', 'refrigerator': 'fridge', 'book': 'books',
+  'clock': 'clock', 'vase': 'vase', 'potted plant': 'plant', 'bottle': 'bottles',
+  'wine glass': 'glasses', 'cup': 'cups', 'bowl': 'bowl', 'teddy bear': 'teddy bear',
+  'suitcase': 'suitcase', 'backpack': 'backpack', 'handbag': 'handbag', 'umbrella': 'umbrella',
+  'sports ball': 'ball', 'bicycle': 'bicycle', 'skateboard': 'skateboard',
 };
 
 let sessionPromise = null;
@@ -200,7 +200,7 @@ export async function detectObjects({
   if (!objects.length || !world.grid?.objLabel || !world.anchorCtx) return { labeled: 0, views: 0, ms: 0 };
   if (!renderer.capabilities.isWebGL2) throw new Error('serve WebGL2');
 
-  onProgress(0, 'Carico la rete per riconoscere gli oggetti...');
+  onProgress(0, 'Loading the network that recognises objects...');
   const { ort, session } = await getSession();
   if (isCancelled()) return null;
 
@@ -238,7 +238,7 @@ export async function detectObjects({
   try {
     for (let v = 0; v < targets.length; v++) {
       if (isCancelled()) return null;
-      onProgress(v / targets.length, `Riconosco gli oggetti... ${v + 1}/${targets.length}`);
+      onProgress(v / targets.length, `Recognising objects... ${v + 1}/${targets.length}`);
       const { pos, target } = viewpointFor(targets[v], world, canStand);
       cam.position.copy(pos);
       cam.lookAt(target);

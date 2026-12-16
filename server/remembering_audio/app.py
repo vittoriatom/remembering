@@ -71,7 +71,7 @@ def create_app(manager: SessionManager, static_dir: Path | None = None,
         path = request.url.path
         if (path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS"
                 and not code_ok(request)):
-            return JSONResponse({"detail": "codice d'accesso mancante o sbagliato"}, status_code=401)
+            return JSONResponse({"detail": "access code missing or wrong"}, status_code=401)
         return await call_next(request)
 
     # The page may be served by Vite on another machine/port during development.
@@ -81,7 +81,7 @@ def create_app(manager: SessionManager, static_dir: Path | None = None,
     def session_or_404(sid: str):
         s = manager.get(sid)
         if s is None:
-            raise HTTPException(404, "sessione sconosciuta o scaduta")
+            raise HTTPException(404, "unknown or expired session")
         return s
 
     @app.get("/api/health")
@@ -91,15 +91,15 @@ def create_app(manager: SessionManager, static_dir: Path | None = None,
     @app.post("/api/sessions")
     def create_session(body: SessionIn):
         if manager.engine_error:
-            raise HTTPException(503, f"modello non caricato: {manager.engine_error}")
+            raise HTTPException(503, f"model not loaded: {manager.engine_error}")
         if not body.anchors:
-            raise HTTPException(400, "servono le ancore dello spazio")
+            raise HTTPException(400, "the anchors of the place are required")
         try:
             s = manager.create(body.memoryText, body.spaceFeatures,
                                [a.model_dump() for a in body.anchors], body.images, replaces=body.replaces)
         except ServerFull as full:
-            raise HTTPException(503, f"il server è pieno ({full.args[0]} visitatori in ascolto): "
-                                     "riprova tra qualche minuto")
+            raise HTTPException(503, f"the server is full ({full.args[0]} listeners): "
+                                     "try again in a few minutes")
         return manager.state(s)
 
     @app.post("/api/sessions/{sid}/poll")
@@ -113,7 +113,7 @@ def create_app(manager: SessionManager, static_dir: Path | None = None,
         s = session_or_404(sid)
         path = manager.clip_path(s, anchor_id, index)
         if path is None or not path.exists():
-            raise HTTPException(404, "clip non disponibile")
+            raise HTTPException(404, "clip not available")
         media = "audio/mpeg" if path.suffix == ".mp3" else "audio/wav"
         return FileResponse(path, media_type=media, headers={"Cache-Control": "no-store"})
 
