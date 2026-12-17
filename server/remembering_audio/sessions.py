@@ -72,13 +72,15 @@ class ServerFull(Exception):
 
 class SessionManager:
     def __init__(self, engine: SA3Engine, composer: Composer, *, clip_seconds: float = 60.0,
-                 first_clip_seconds: float = 20.0, ahead: int = 2, crossfade: float = 6.0,
+                 first_clip_seconds: float = 20.0, first_clip_steps: int | None = None,
+                 ahead: int = 2, crossfade: float = 6.0,
                  idle_timeout: float = 45.0, max_sessions: int = 4, when_full: str = "refuse",
                  offload: bool = False):
         self.engine = engine
         self.composer = composer
         self.clip_seconds = clip_seconds
         self.first_clip_seconds = first_clip_seconds
+        self.first_clip_steps = first_clip_steps
         self.ahead = ahead
         self.crossfade = crossfade
         self.idle_timeout = idle_timeout
@@ -259,6 +261,8 @@ class SessionManager:
     def _run(self) -> None:
         try:
             self.engine.load()
+            if not self.offload:
+                self.composer.preload()
         except Exception as err:
             traceback.print_exc()
             self.engine_error = f"{err.__class__.__name__}: {err}"
@@ -331,8 +335,9 @@ class SessionManager:
             stream.next_index += 1
             prompt = stream.prompt
         seconds = self.first_clip_seconds if index == 0 else self.clip_seconds
+        steps = self.first_clip_steps if index == 0 else None
         t0 = time.time()
-        audio = self.engine.generate(prompt, seconds, seed=random.randint(0, 2**31 - 1))
+        audio = self.engine.generate(prompt, seconds, seed=random.randint(0, 2**31 - 1), steps=steps)
         path = write_clip(session.workdir / f"{_safe(stream.anchor_id)}_{index:04d}", master_clip(audio))
         took = time.time() - t0
         with self.lock:

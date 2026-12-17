@@ -202,6 +202,8 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=8, help="diffusion steps per clip")
     ap.add_argument("--clip-seconds", type=float, default=60.0, help="length of each clip (max 120 for sm-music)")
     ap.add_argument("--first-clip-seconds", type=float, default=20.0, help="shorter first clip = music starts sooner")
+    ap.add_argument("--first-clip-steps", type=int, default=6,
+                    help="diffusion steps for clip 0 only (faster startup; later 60s clips use --steps)")
     ap.add_argument("--crossfade", type=float, default=6.0, help="crossfade between clips, done by the browser")
     ap.add_argument("--ahead", type=int, default=2, help="clips kept ready ahead of playback, per anchor")
     ap.add_argument("--vlm", default=DEFAULT_VLM, help="mlx-vlm vision model that writes the prompts")
@@ -228,8 +230,10 @@ def main() -> None:
         code = None
     elif not code and args.public:
         code = secrets.token_hex(3)    # 6 characters, easy to type
+    first_steps = max(1, min(args.first_clip_steps, args.steps))
     manager = SessionManager(engine, composer, clip_seconds=args.clip_seconds,
-                             first_clip_seconds=args.first_clip_seconds, ahead=args.ahead,
+                             first_clip_seconds=args.first_clip_seconds, first_clip_steps=first_steps,
+                             ahead=args.ahead,
                              crossfade=args.crossfade, max_sessions=args.max_sessions,
                              when_full=args.when_full, offload=offload)
     manager.start()

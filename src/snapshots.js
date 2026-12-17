@@ -5,7 +5,7 @@
 // =====================================================================
 import * as THREE from 'three';
 
-const GLOBAL_W = 512, GLOBAL_H = 342;
+const GLOBAL_W = 336, GLOBAL_H = 224;
 
 function makeCamera(aspect) {
   const cam = new THREE.PerspectiveCamera(80, aspect, 0.05, 300);
@@ -66,7 +66,7 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
     cam.updateMatrixWorld(true);
     setDotScale(GLOBAL_H);
     renderToCanvas(renderer, scene, globalRT, cam, g, 0, 0);
-    out.global = cv.toDataURL('image/jpeg', 0.82);
+    out.global = cv.toDataURL('image/jpeg', 0.78);
   } finally {
     renderer.setRenderTarget(prevTarget);
     globalRT.dispose();
