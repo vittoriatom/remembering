@@ -615,16 +615,6 @@ function describeZone(f) {
   return `${light[0].toUpperCase() + light.slice(1)}, ${temp} zone`;
 }
 
-function moodDistance(a, b) {
-  return Math.hypot(
-    (a.bright - b.bright) * 1.2,
-    (a.warm - b.warm) * 1.1,
-    (a.sat - b.sat) * 0.9,
-    (a.detail - b.detail) * 1.0,
-    (a.open - b.open) * 0.8,
-  );
-}
-
 function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea, volume, diag, startX, startZ, objInput }) {
   const { cell, x0, z0, nx, nz, walk } = grid;
   const startK = Math.floor((startZ - z0) / cell) * nx + Math.floor((startX - x0) / cell);
@@ -759,7 +749,7 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
   }
   // tutto ciò che serve per scegliere le ancore resta in anchorCtx: quando il riconoscimento
   // degli oggetti aggiunge le etichette, reselectAnchors() le sceglie di nuovo
-  const anchorCtx = { pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye };
+  const anchorCtx = { pool, objCandidates, targetCount, minSep, roomDiag, eye };
   const anchors = buildAnchors(anchorCtx);
   return { spaceFeatures, anchors, objects, anchorCtx };
 }
@@ -771,11 +761,9 @@ export function reselectAnchors(world) {
   return world.anchors;
 }
 
-function buildAnchors({ pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye }) {
+function buildAnchors({ pool, objCandidates, targetCount, minSep, roomDiag, eye }) {
   const useObjects = objCandidates.length >= 2;
-  const selected = useObjects
-    ? pickAnchors(objCandidates, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode: true })
-    : pickAnchors(pool, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode: false });
+  const selected = pickAnchors(useObjects ? objCandidates : pool, { targetCount, minSep, objectMode: useObjects });
 
   // Calcola raggio d'azione proporzionato alla distanza verso l'ancora vicina
   return selected.map((a, idx) => {
@@ -818,47 +806,75 @@ function buildAnchors({ pool, objCandidates, targetCount, minSep, roomDiag, avg,
   });
 }
 
-// Sceglie le ancore: la prima è la più caratteristica, le altre lontane dalle già scelte
-// e diverse come atmosfera. In modalità oggetti conta anche quanto l'oggetto è rilevante.
-function pickAnchors(pool, { targetCount, minSep, roomDiag, avg, startX, startZ, objectMode }) {
-  const selected = [];
-  if (!pool.length) return selected;
+// Sceglie le ancore il più lontano possibile l'una dall'altra: tra tutte le configurazioni
+// prende quella in cui le due ancore più vicine sono il più distanti possibile.
+// In modalità oggetti si sceglie solo tra gli oggetti abbastanza rilevanti (REL_MIN).
+// È deterministica: a parità di analisi dà sempre lo stesso risultato.
+const REL_MIN = 0.6;
+
+function pickAnchors(pool, { targetCount, minSep, objectMode }) {
+  if (!pool.length) return [];
   const rel = c => (objectMode ? (c.object?.relevance ?? 0) : 0);
-
-  // Ancora 1: punto con maggiore carattere locale, preferibilmente non coincidente col punto di partenza
-  let first = pool[0], bestFirst = -Infinity;
-  for (const c of pool) {
-    const dStart = Math.hypot(c.x - startX, c.z - startZ) / Math.max(1, roomDiag);
-    const contrast = moodDistance(c.features, avg);
-    const score = objectMode
-      ? rel(c) * 1.1 + contrast * 0.35 + Math.min(dStart, 0.6) * 0.3
-      : contrast * 0.65 + Math.min(dStart, 0.6) * 0.55 + Math.min(c.clearance, 1.5) * 0.08;
-    if (score > bestFirst) { bestFirst = score; first = c; }
+  let elig = pool;
+  if (objectMode) {
+    const byRel = [...pool].sort((a, b) => rel(b) - rel(a));
+    elig = byRel.filter(c => rel(c) >= REL_MIN);
+    if (elig.length < targetCount) elig = byRel.slice(0, targetCount);
   }
-  selected.push(first);
+  const n = elig.length;
+  const D = [];
+  for (let i = 0; i < n; i++) {
+    D.push(new Float32Array(n));
+    for (let j = 0; j < n; j++) D[i][j] = Math.hypot(elig[i].x - elig[j].x, elig[i].z - elig[j].z);
+  }
+  const minPair = set => {
+    let m = Infinity;
+    for (let i = 0; i < set.length; i++) for (let j = i + 1; j < set.length; j++) m = Math.min(m, D[set[i]][set[j]]);
+    return m;
+  };
+  const relSum = set => set.reduce((s, i) => s + rel(elig[i]), 0);
+  const better = (a, b) => {           // a è meglio di b? prima la distanza minima, a pari merito la rilevanza
+    const da = minPair(a), db = minPair(b);
+    if (Math.abs(da - db) > 1e-3) return da > db;
+    return relSum(a) > relSum(b) + 1e-6;
+  };
 
-  // Ancore 2..N: farthest-point sampling combinato (distanza spaziale + contrasto atmosferico [+ rilevanza])
-  while (selected.length < targetCount && pool.length > selected.length) {
-    let best = null, bestScore = -Infinity, bestMinD = 0;
-    for (const c of pool) {
-      if (selected.includes(c)) continue;
-      let minD = Infinity, minF = Infinity;
-      for (const s of selected) {
-        const d = Math.hypot(c.x - s.x, c.z - s.z);
-        if (d < minD) minD = d;
-        const fd = moodDistance(c.features, s.features);
-        if (fd < minF) minF = fd;
+  // configurazione migliore con k ancore: farthest-point partendo da ogni candidato, poi scambi
+  const bestSet = k => {
+    let best = null;
+    for (let s = 0; s < n; s++) {
+      const set = [s];
+      while (set.length < k) {
+        let bi = -1, bd = -1;
+        for (let c = 0; c < n; c++) {
+          if (set.includes(c)) continue;
+          let d = Infinity;
+          for (const i of set) d = Math.min(d, D[c][i]);
+          if (d > bd + 1e-6 || (Math.abs(d - bd) <= 1e-6 && rel(elig[c]) > rel(elig[bi]))) { bd = d; bi = c; }
+        }
+        if (bi < 0) break;
+        set.push(bi);
       }
-      if (minD < 0.25) continue;
-      const spatialNorm = minD / Math.max(1, roomDiag);
-      const score = objectMode
-        ? (minD < minSep ? -1 : 0) + spatialNorm * 0.5 + minF * 0.15 + rel(c) * 0.6
-        : spatialNorm * 0.72 + minF * 0.28 + Math.min(c.clearance, 1.5) * 0.04;
-      if (score > bestScore) { bestScore = score; best = c; bestMinD = minD; }
+      if (!best || better(set, best)) best = set;
     }
-    if (!best) break;
-    if (selected.length >= 2 && bestMinD < minSep) break;
-    selected.push(best);
+    // migliora scambiando un'ancora alla volta finché la distanza minima cresce
+    for (let improved = true, it = 0; improved && it < 50; it++) {
+      improved = false;
+      for (let p = 0; p < best.length; p++) {
+        for (let c = 0; c < n; c++) {
+          if (best.includes(c)) continue;
+          const trial = best.slice(); trial[p] = c;
+          if (better(trial, best)) { best = trial; improved = true; }
+        }
+      }
+    }
+    return best;
+  };
+
+  // se le ancore non stanno tutte a distanza minSep ne mette una in meno (mai meno di 2)
+  for (let k = Math.min(targetCount, n); k >= 1; k--) {
+    const set = bestSet(k);
+    if (k <= 2 || minPair(set) >= minSep) return set.map(i => elig[i]);
   }
-  return selected;
+  return [];
 }
