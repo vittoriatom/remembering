@@ -738,14 +738,13 @@ const ui = initUI({
   },
 });
 
-// Scarica e analizza il modello, poi avvia la musica: il ricordo (anche vuoto) è quello scritto
-// fino a questo momento, perché l'utente ha premuto il pulsante apposta.
+// Scarica e analizza il modello. La musica parte poi al click su "Enter the place" (in enterWorld),
+// così l'utente può scrivere il ricordo mentre il modello carica senza causare una doppia generazione.
 async function startPlace() {
   const mine = loadGeneration + 1;                       // loadScene() ne è la prossima generazione
   await loadScene(currentSource);
   if (!modelLoaded || loadGeneration !== mine) return;   // annullato da un altro caricamento
   needsLoad = false;
-  await generateMusic();
 }
 
 // Entra nello spazio. Se la musica c'è già e il ricordo non è cambiato (ad esempio si torna dal menu
