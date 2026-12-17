@@ -56,6 +56,24 @@ class PollIn(BaseModel):
     weights: dict[str, float] = Field(default_factory=dict)
 
 
+class _ClientFiles(StaticFiles):
+    """Serve dist/ with no-cache on HTML so rebuilds show up immediately (even via ?code=...)."""
+
+    def file_response(self, full_path, stat_result, scope, status_code: int = 200):
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        p = Path(full_path)
+        if p.suffix == ".html":
+            response.headers["Cache-Control"] = "no-cache"
+        elif self.directory:
+            try:
+                rel = p.resolve().relative_to(Path(self.directory).resolve())
+            except ValueError:
+                rel = None
+            if rel and rel.parts[:1] == ("assets",):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 def create_app(manager: SessionManager, static_dir: Path | None = None,
                access_code: str | None = None) -> FastAPI:
     app = FastAPI(title="Remembering audio server")
@@ -125,7 +143,7 @@ def create_app(manager: SessionManager, static_dir: Path | None = None,
         return {"ok": True}
 
     if static_dir and (static_dir / "index.html").exists():
-        app.mount("/", StaticFiles(directory=static_dir, html=True), name="client")
+        app.mount("/", _ClientFiles(directory=static_dir, html=True), name="client")
     return app
 
 
