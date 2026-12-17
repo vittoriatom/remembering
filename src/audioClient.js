@@ -41,9 +41,10 @@ export function setAccessCode(code) {
 const codeHeaders = () => (accessCode ? { 'X-Access-Code': accessCode } : {});
 
 const POLL_MS = 1500;
+const POLL_FAST_MS = 400;       // polling rapido finché non arrivano le prime clip di tutte le ancore
 const SCHED_MS = 250;
 const LOOKAHEAD = 2.0;          // s: quando programmare la clip successiva
-const FIRST_FADE = 3.0;         // s: fade-in della prima clip di ogni ancora
+const FIRST_FADE = 1.2;         // s: fade-in della prima clip di ogni ancora
 const PRESENCE = 0.12;          // le ancore lontane restano udibili, piano e ovattate
 const FAR_CUTOFF = 900;         // Hz, lontano
 const NEAR_CUTOFF = 16000;      // Hz, vicino
@@ -217,34 +218,44 @@ function disposeChannel(ch, fadeSec = 0.6) {
 // tiene al massimo un paio per ancora.
 const DECODE_AHEAD = 12;        // s prima del crossfade
 
-async function fetchClip(clip, sessionId) {
+async function fetchClip(ch, clip, sessionId) {
   clip.loading = true;
+  let loaded = false;
   try {
     const res = await fetch(api(clip.url), { cache: 'no-store', headers: codeHeaders() });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = await res.arrayBuffer();
-    if (session?.id === sessionId) clip.bytes = bytes;
+    if (session?.id === sessionId) {
+      clip.bytes = bytes;
+      loaded = true;
+    }
   } catch (err) {
     clip.failed = (clip.failed || 0) + 1;
     console.warn(`Clip #${clip.index} not downloaded:`, err.message || err);
   } finally {
     clip.loading = false;
   }
+  if (loaded) prepareClips(ch);
 }
 
-async function decodeClip(clip, sessionId) {
+async function decodeClip(ch, clip, sessionId) {
   clip.decoding = true;
+  let decoded = false;
   try {
     const bytes = clip.bytes;
     clip.bytes = null;                      // decodeAudioData stacca l'ArrayBuffer
     const buffer = await ctx.decodeAudioData(bytes);
-    if (session?.id === sessionId) clip.buffer = buffer;
+    if (session?.id === sessionId) {
+      clip.buffer = buffer;
+      decoded = true;
+    }
   } catch (err) {
     clip.failed = (clip.failed || 0) + 1;
     console.warn(`Clip #${clip.index} not decoded:`, err.message || err);
   } finally {
     clip.decoding = false;
   }
+  if (decoded) scheduleChannel(ch);
 }
 
 // Ultima clip programmata della sessione corrente (-1 finché non si passa alla nuova).
@@ -260,14 +271,14 @@ function prepareClips(ch) {
   let inFlight = pending.filter(c => c.loading).length;
   for (const c of pending) {
     if (inFlight >= 2) break;
-    if (!c.bytes && !c.buffer && !c.loading && !c.decoding) { inFlight++; fetchClip(c, session.id); }
+    if (!c.bytes && !c.buffer && !c.loading && !c.decoding) { inFlight++; fetchClip(ch, c, session.id); }
   }
   // 2. decodifica solo la prossima, quando si avvicina il suo momento
   const next = pending.find(c => c.bytes || c.buffer || c.decoding);
   if (!next || next.buffer || next.decoding || !next.bytes) return;
   const cur = ch.playing[ch.playing.length - 1];
   if (!cur || ch.switchPending || ctx.currentTime >= cur.end - crossfade - DECODE_AHEAD) {
-    decodeClip(next, session.id);
+    decodeClip(ch, next, session.id);
   }
 }
 
@@ -312,14 +323,14 @@ function scheduleChannel(ch) {
     if (first) {
       ch.switchPending = false;
       ch.lastIndex = -1;
-      startClip(ch, first, now + 0.08, cur);
+      startClip(ch, first, now + 0.03, cur);
       return;
     }
   }
 
   if (!cur) {
     const first = nextReady(ch, ch.lastIndex);
-    if (first) startClip(ch, first, now + 0.08, null);
+    if (first) startClip(ch, first, now + 0.03, null);
     return;
   }
 
@@ -353,18 +364,36 @@ function applyState(state) {
     const m = /\b(low|medium|high)\s+energy\b/i.exec(st.prompt || '');
     if (m) ch.energy = { low: 0.3, medium: 0.7, high: 1 }[m[1].toLowerCase()];
     const base = baseIndex(ch);
+    let added = false;
     for (const c of st.clips || []) {
       if (!ch.clips.has(c.index) && c.index > base) {
         ch.clips.set(c.index, { index: c.index, url: c.url, seconds: c.seconds, bytes: null, buffer: null });
+        added = true;
       }
     }
+    if (added) prepareClips(ch);
   }
   session.onState?.(state);
+}
+
+function needsFastPoll(state) {
+  if (!state) return true;
+  if (state.status === 'queued' || state.status === 'composing') return true;
+  const streams = state.streams || [];
+  return streams.length > 0 && streams.some(st => !(st.clips && st.clips.length));
+}
+
+function scheduleNextPoll() {
+  if (!session) return;
+  if (session.pollTimer) clearTimeout(session.pollTimer);
+  const delay = needsFastPoll(session.lastState) ? POLL_FAST_MS : POLL_MS;
+  session.pollTimer = setTimeout(poll, delay);
 }
 
 async function poll() {
   if (!session) return;
   const id = session.id;
+  session.pollTimer = null;
   const played = {}, weights = {};
   for (const ch of channels.values()) {
     if (!ch.switchPending && ch.lastIndex >= 0) played[ch.id] = ch.lastIndex;
@@ -378,7 +407,10 @@ async function poll() {
     if (session?.id !== id) return;
     session.failures = 0;
     applyState(state);
-    if (state.status === 'error' || state.status === 'stopped') stopPolling();
+    if (state.status === 'error' || state.status === 'stopped') {
+      stopPolling();
+      return;
+    }
   } catch (err) {
     if (session?.id !== id) return;
     session.failures = (session.failures || 0) + 1;
@@ -387,14 +419,16 @@ async function poll() {
       session.onState?.({ id, status: 'lost', message: err.status === 401
         ? 'Access code no longer valid: enter it again'
         : 'Session expired on the server: the music will be generated again' });
+      return;
     } else if (session.failures >= 2) {
       session.onState?.({ ...(session.lastState || {}), id, status: 'offline', message: 'Audio server unreachable' });
     }
   }
+  if (session?.id === id) scheduleNextPoll();
 }
 
 function stopPolling() {
-  if (session?.pollTimer) clearInterval(session.pollTimer);
+  if (session?.pollTimer) clearTimeout(session.pollTimer);
   if (session) session.pollTimer = null;
 }
 
@@ -438,7 +472,7 @@ export async function startSession({ memoryText, spaceFeatures, anchors, images,
   }
   setRoom(spaceFeatures);
   applyState(state);
-  session.pollTimer = setInterval(poll, POLL_MS);
+  scheduleNextPoll();
   if (!schedTimer) schedTimer = setInterval(schedulerTick, SCHED_MS);
   return state;
 }
