@@ -110,7 +110,7 @@ class SA3Engine:
             self._prompt_cache.popitem(last=False)
         return cross_attn, global_cond
 
-    def generate(self, prompt: str, seconds: float, seed: int) -> np.ndarray:
+    def generate(self, prompt: str, seconds: float, seed: int, steps: int | None = None) -> np.ndarray:
         """Return stereo float32 audio, shape (2, samples), in [-1, 1]."""
         if not self.ready:
             self.load()
@@ -121,7 +121,8 @@ class SA3Engine:
         T_lat = max(1, math.ceil(seconds * SAMPLE_RATE / SAMPLES_PER_LATENT))
         cross_attn, global_cond = self._conditioning(prompt, seconds)
 
-        sigmas = build_pingpong_schedule(self.steps, sigma_max=1.0, use_logsnr_shift=True)
+        n_steps = max(1, int(steps or self.steps))
+        sigmas = build_pingpong_schedule(n_steps, sigma_max=1.0, use_logsnr_shift=True)
         noise = mx.random.normal((1, 256, T_lat), dtype=self.dtype, key=mx.random.key(seed))
         dit = self.dit
 

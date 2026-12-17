@@ -752,6 +752,22 @@ class Composer:
         except Exception:
             return False
 
+    def preload(self) -> None:
+        """Load Qwen-VL weights once at server startup when RAM allows keeping them resident."""
+        if not self.keep_loaded or not self.available() or self._model is not None:
+            return
+        t0 = time.time()
+        try:
+            from mlx_vlm import load
+            from mlx_vlm.utils import load_config
+            print(f"[composer] preloading {self.model_id} ...", flush=True)
+            self._model, self._processor = load(self.model_id)
+            self._config = load_config(self.model_id)
+            print(f"[composer] ready in {time.time() - t0:.1f}s", flush=True)
+        except Exception as err:
+            self.last_error = str(err)
+            print(f"[composer] preload skipped ({err.__class__.__name__}: {err})", flush=True)
+
     # Single combined prompt (identity + all anchor layers in ONE VLM call) ----
     def _combined_prompt(self, memory: str, space: dict, anchors: list[dict],
                          has_image: bool, signal: dict) -> str:
@@ -782,19 +798,17 @@ class Composer:
             "You are a versatile music composer scoring a personal memory inside a 3D space. "
             + look + "\n" + mem + guidance +
             f"Overall space qualities: {describe_features(space, with_size=True)}.\n"
-            f"Zones to score (assign DIFFERENT instruments and a distinct evocative title to each zone):\n{zones_desc}\n\n"
+            f"Zones to score (assign DIFFERENT instruments to each zone):\n{zones_desc}\n\n"
             "Rules:\n"
             "- Pick ONE coherent genre, mood, key (note + major/minor) and BPM shared by all zones.\n"
             "- Never mix opposite moods (e.g. happy and sad). Instrumental only, no vocals.\n"
             "- Every zone layer must use DIFFERENT instruments from the other zones while belonging to the same piece.\n"
-            "- Write EVERYTHING in ENGLISH, including each zone 'title' (2-3 evocative words), even if the visitor's memory is in Italian.\n"
-            "- Keep each 'texture' short (at most 6 words, no full sentences).\n\n"
-            "Reply with JSON ONLY using this exact structure:\n"
-            '{"identity": {"genre": "<specific genre>", "mood": ["<adj1>", "<adj2>"], '
-            '"key": "<note> <major or minor>", "bpm": <number>, '
-            '"instruments": ["<inst1>", "<inst2>", "<inst3>"], "texture": "<max 6 words>"}, '
-            '"layers": [{"id": "a1", "title": "<2-3 evocative words>", '
-            '"instruments": ["<inst1>", "<inst2>"], "texture": "<max 6 words>", "energy": "<low|medium|high>"}]}'
+            "- Write EVERYTHING in ENGLISH, even if the visitor's memory is in Italian.\n"
+            "- Keep each 'texture' short (at most 5 words, no full sentences).\n"
+            "- Reply with compact single-line JSON ONLY (no markdown, no extra text):\n"
+            '{"identity":{"genre":"<specific genre>","mood":["<adj1>","<adj2>"],'
+            '"key":"<note> <major or minor>","bpm":<number>,"texture":"<max 5 words>"},'
+            '"layers":[{"id":"a1","instruments":["<inst1>","<inst2>"],"texture":"<max 4 words>","energy":"<low|medium|high>"}]}'
         )
 
     def _validate_identity(self, raw, space: dict, memory: str = "") -> dict:
@@ -1041,7 +1055,7 @@ class Composer:
             use_global_img = not (memory and (signal["valence"] or signal["arousal"]))
             g_img = images.get("global") if use_global_img else None
             prompt = self._combined_prompt(memory, space, anchors, bool(g_img), signal)
-            raw = ask(prompt, g_img, 420, temp=0.68)
+            raw = ask(prompt, g_img, 320, temp=0.68)
             print(f"[composer] combined raw: {raw}", flush=True)
             parsed = parse_json(raw) or {}
 
