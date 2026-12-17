@@ -44,7 +44,6 @@ export function initUI({
   const fileInput = document.getElementById('glb-file');
   const fileNameLabel = document.getElementById('file-name');
   const memoryInput = document.getElementById('memory-input');
-  const anchorsList = document.getElementById('anchors-list');   // non c'è più nella pagina: setAnchors non fa nulla
   const enterBtn = document.getElementById('enter-btn');
   const moodStatusEl = document.getElementById('mood-status');
   const statusEl = document.getElementById('load-status');
@@ -135,36 +134,9 @@ export function initUI({
     clearDirty() {
       dirty = false;
     },
-    setAnchors(anchors = []) {
-      if (!anchorsList) return;
-      anchorsList.innerHTML = '';
-      if (!anchors.length) {
-        const empty = document.createElement('span');
-        empty.className = 'anchor-chip';
-        empty.textContent = 'Analysing...';
-        anchorsList.appendChild(empty);
-        return;
-      }
-      anchors.forEach((a, idx) => {
-        const chip = document.createElement('span');
-        chip.className = 'anchor-chip';
-        const badge = document.createElement('span');
-        badge.textContent = `${idx + 1}`;
-        chip.appendChild(badge);
-        chip.appendChild(document.createTextNode(a.title || a.id));
-        if (a.prompt) chip.title = a.prompt;               // prompt di Stable Audio 3 al passaggio del mouse
-        if (a.clips) {
-          const st = document.createElement('em');
-          st.textContent = a.clips.length ? '♪' : '…';
-          chip.appendChild(st);
-        }
-        anchorsList.appendChild(chip);
-      });
-    },
     setMusicState(state) {
       if (!moodStatusEl) return;
       if (!state) { moodStatusEl.textContent = ''; return; }
-      if (state.streams?.length) this.setAnchors(state.streams);
       const id = state.identity;
       const parts = [];
       if (id) {
