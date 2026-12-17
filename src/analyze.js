@@ -734,9 +734,11 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
     if (p.length >= 2) { pool = p; break; }
   }
 
-  // Numero target di ancore (2-5) proporzionale alla superficie interna camminabile:
-  // stanze piccole (aula 25.1.3, ~50 m²) = 2, case e appartamenti = 4, musei e spazi grandi = 5
-  const targetCount = roomDiag < 8 || insideArea < 70 ? 2 : insideArea < 400 ? 4 : 5;
+  // Numero target di ancore (1-6, il massimo che accetta il server) secondo la superficie interna camminabile:
+  // aula 25.1.3 (~52 m²) = 2, casa (~88 m²) = 4, museo (~280 m²) = 5.
+  // Ne possono uscire meno se gli oggetti o i punti a distanza minSep non bastano.
+  const AREA_STEPS = [20, 60, 85, 180, 400];   // m²: sotto la prima soglia 1 ancora, oltre l'ultima 6
+  const targetCount = 1 + AREA_STEPS.filter(a => insideArea >= a).length;
   const minSep = Math.max(Math.min(2.0, roomDiag * 0.3), roomDiag * 0.18);
 
   // ---- OGGETTI: le sorgenti vanno sopra gli oggetti rilevanti, se ce ne sono abbastanza ----
