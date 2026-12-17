@@ -80,13 +80,14 @@ http://localhost:5173/?model=other_model.glb
 | W A S D | Move |
 | Mouse | Look around |
 | Shift | Run |
+| F | Fly / ghost mode: fly freely through walls and objects (Space/E up, Q/Ctrl down) |
+| Z / X | Smaller / larger dots |
 | M | Show or hide the minimap |
-| V | Sound on or off |
 | Esc | Back to the start screen (the music fades out and stops) |
 
 The start screen has two steps: **Load the place** downloads and analyses the 3D model (nothing is downloaded before) and starts the music with the memory you wrote, which can be empty, in any language; **Enter the place** walks in. Coming back with Esc and entering again without changing anything resumes the same music at once; if you edit the memory or pick another place, new music is generated.
 
-For development, opening the page with `?dev=1` also enables Z / X (dot size), B (dots like air), F (fog), G (focus), C (walls on/off) and P (debug).
+For development, opening the page with `?dev=1` also enables B (dots like air), G (focus), C (walls on/off) and P (debug).
 
 ## How it works
 

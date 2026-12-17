@@ -52,7 +52,6 @@ let ctx = null;
 let master = null;
 let reverbSend = null;
 let convolver = null;
-let muted = false;
 let crossfade = 6;
 
 let session = null;             // { id, onState, pollTimer, failures, lastState }
@@ -460,7 +459,7 @@ const IDLE_DISPOSE_MS = 10 * 60 * 1000;
 let paused = false;
 let pauseTimer = 0;
 let idleTimer = 0;
-const masterTarget = () => (muted ? 0 : 0.9);
+const MASTER_GAIN = 0.9;
 
 function rampMaster(to, seconds) {
   if (!ctx || !master) return;
@@ -491,7 +490,7 @@ export async function resumeAudio({ fresh = false } = {}) {
   }
   if (ctx.state !== 'running') await ctx.resume();
   paused = false;
-  rampMaster(masterTarget(), RESUME_FADE);
+  rampMaster(MASTER_GAIN, RESUME_FADE);
 }
 
 export function disposeAudio() {
@@ -697,12 +696,6 @@ export function updateAudio({ dt, cameraPos, cameraForward, cameraUp }) {
     rampParam(ch.gain.gain, PRESENCE + (1 - PRESENCE) * w, 0.12);
     rampParam(ch.filter.frequency, FAR_CUTOFF * Math.pow(NEAR_CUTOFF / FAR_CUTOFF, w), 0.2);
   }
-}
-
-export function toggleMute() {
-  muted = !muted;
-  if (ctx && master) rampParam(master.gain, muted ? 0 : 0.9, 0.05);
-  return muted;
 }
 
 export function isAudioReady() {

@@ -17,7 +17,6 @@ import {
   hasSession,
   updateAudio,
   disposeAudio,
-  toggleMute,
   getAnchorWeights,
   getAudioDebug,
   getMusicPulse,
@@ -39,9 +38,10 @@ const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in pun
 // riconoscimento degli oggetti con la rete neurale: si spegne con ?detect=0
 const DETECT_OBJECTS = new URLSearchParams(location.search).get('detect') !== '0';
 const DEBUG_DETECT = new URLSearchParams(location.search).has('debugdetect');   // tiene le foto in window.rememberingDetect
-// Tasti: i visitatori hanno solo quelli essenziali (WASD, Maiusc, M mappa, V audio, Esc).
-// Gli altri (Z/X, B, F, G, C, P) restano per chi sviluppa: si attivano aprendo la pagina con ?dev=1
+// Tasti: i visitatori hanno quelli essenziali (WASD, Maiusc, F volo/fantasma, Z/X pallini, M mappa, Esc).
+// Gli altri (B, G, C, P) restano per chi sviluppa: si attivano aprendo la pagina con ?dev=1
 const DEV_KEYS = new URLSearchParams(location.search).has('dev');
+const USER_KEYS = new Set(['KeyM', 'KeyZ', 'KeyX', 'KeyF']);
 
 // =====================================================================
 //  STATO
@@ -56,6 +56,7 @@ let detailJob = null;             // { key, c } della zona in preparazione
 let detailAmt = 0;                // 0..1, passaggio dai pallini normali a quelli fitti
 let focusOn = true;
 let collisions = true;
+let flyMode = false;
 let eyeY = EYE_HEIGHT;
 let currentCloudPoints = null;
 let loadGeneration = 0;
@@ -604,6 +605,7 @@ async function loadScene(source = currentSource) {
   const dg = world.diag;
   dotMaterial.uniforms.uFogNear.value = Math.max(3, dg * 0.15);
   dotMaterial.uniforms.uFogFar.value = Math.max(14, dg * 0.8);
+  flyMode = false;
   eyeY = world.eye;
   camera.position.set(world.start.x, eyeY, world.start.z);
   camera.rotation.set(0, world.start.yaw, 0);
@@ -793,8 +795,9 @@ addEventListener('blur', clearKeys);
 
 addEventListener('keydown', e => {
   if (isTypingInInput(e)) return;
+  if (controls.isLocked && e.code === 'Space') e.preventDefault();
   keys[e.code] = true;
-  if (!DEV_KEYS && e.code !== 'KeyM' && e.code !== 'KeyV') return;   // solo i tasti essenziali (vedi DEV_KEYS)
+  if (!DEV_KEYS && !USER_KEYS.has(e.code)) return;   // solo i tasti essenziali (vedi DEV_KEYS)
   if (e.code === 'KeyP') {
     const p = camera.position;
     const m = mood;
@@ -815,16 +818,15 @@ addEventListener('keydown', e => {
     dotMotion = !dotMotion;
     debug.textContent = dotMotion ? 'Dots like air: on' : 'Dots still';
   }
-  if (e.code === 'KeyV') {
-    const isMuted = toggleMute();
-    debug.textContent = isMuted ? 'Sound off' : 'Sound on';
-  }
   if (e.code === 'KeyM') minimap.style.display = minimap.style.display === 'none' ? 'block' : 'none';
   if (e.code === 'KeyG') {
     focusOn = !focusOn;
     debug.textContent = focusOn ? 'Focus on' : 'Focus off';
   }
-  if (e.code === 'KeyF') dotMaterial.uniforms.uFogAmt.value = dotMaterial.uniforms.uFogAmt.value > 0 ? 0 : 0.85;
+  if (e.code === 'KeyF' && !e.repeat) {
+    flyMode = !flyMode;
+    debug.textContent = flyMode ? 'Fly mode on (Space/E up · Q/Ctrl down)' : 'Fly mode off';
+  }
   if (e.code === 'KeyZ' || e.code === 'KeyX') {
     const f = e.code === 'KeyZ' ? 1 / DOT_SCALE_STEP : DOT_SCALE_STEP;
     dotScale = THREE.MathUtils.clamp(dotScale * f, DOT_SCALE_MIN, DOT_SCALE_MAX);
@@ -953,9 +955,11 @@ function updateBody(dt, u) {
     if (t) u.uBody.value[k].set(t.x, t.z, Math.exp(-t.age / 0.3));
     else u.uBody.value[k].set(0, 0, 0);
   }
+  const ghost = !collisions || flyMode;
   const floor = world?.floorY ?? (eyeY - EYE_HEIGHT);
-  u.uBodyY.value.set(floor + 0.3, eyeY + 0.15);           // dal ginocchio alla testa: il pavimento resta intatto
-  const targetR = collisions ? BODY_R_WALKING : BODY_R_GHOST;
+  const dy = p.y - eyeY;
+  u.uBodyY.value.set(floor + 0.3 + dy, eyeY + 0.15 + dy);  // segue la quota in volo; a terra il pavimento resta intatto
+  const targetR = ghost ? BODY_R_GHOST : BODY_R_WALKING;
   u.uBodyR.value += (targetR - u.uBodyR.value) * (1 - Math.exp(-dt / 0.25));
 }
 
@@ -1097,14 +1101,35 @@ function updateFocus(dt) {
 // =====================================================================
 const clock = new THREE.Clock();
 let elapsed = 0;                      // secondi dall'avvio: fa oscillare i pallini (uTime)
+const flyFwd = new THREE.Vector3();
+const flyRight = new THREE.Vector3();
+const flyMove = new THREE.Vector3();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.1);
   elapsed += dt;
   if (controls.isLocked && modelLoaded) {
     const speed = (keys.ShiftLeft || keys.ShiftRight ? 6 : 3) * dt;
-    move((keys.KeyW ? speed : 0) - (keys.KeyS ? speed : 0), (keys.KeyD ? speed : 0) - (keys.KeyA ? speed : 0));
-    camera.position.y = eyeY;
+    const fwd = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+    const strafe = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+    if (flyMode) {
+      const up = (keys.Space || keys.KeyE ? 1 : 0) - (keys.KeyQ || keys.ControlLeft || keys.ControlRight ? 1 : 0);
+      flyFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      flyRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      flyMove.set(0, 0, 0)
+        .addScaledVector(flyFwd, fwd)
+        .addScaledVector(flyRight, strafe);
+      flyMove.y += up;
+      if (flyMove.lengthSq() > 1) flyMove.normalize();
+      camera.position.addScaledVector(flyMove, speed);
+    } else {
+      move(fwd * speed, strafe * speed);
+      if (Math.abs(camera.position.y - eyeY) > 0.002) {
+        camera.position.y += (eyeY - camera.position.y) * (1 - Math.exp(-dt / 0.25));
+      } else {
+        camera.position.y = eyeY;
+      }
+    }
   }
   updateMusic(dt);
   updateDotPulse(dt);
