@@ -23,10 +23,11 @@ Step-by-step setup on a new computer (in Italian), with the list of dependency f
 
 **Audio server** (one computer, does all the music work)
 
-- A Mac with Apple Silicon (M1 or later). 8 GB of RAM is enough; 16 GB is more comfortable.
-- [uv](https://docs.astral.sh/uv/) (or an existing Python 3.10+ environment)
-- About 4 GB of disk for the model weights, downloaded from Hugging Face on first run
-- [Node.js](https://nodejs.org) (LTS version), to build the web page
+- A Mac with Apple Silicon (M1 or later) and macOS 14 or newer. 8 GB of RAM is enough; 16 GB is more comfortable. MLX runs only on Apple Silicon, so Windows, Linux and Intel Macs can be clients but not the server.
+- [uv](https://docs.astral.sh/uv/), or conda with `server/environment.yml`, or an existing Python 3.10+ environment
+- About 5 GB of disk for the model weights and the Python environment, downloaded from Hugging Face on first run
+- [Node.js](https://nodejs.org) 22 (or 20.19+, see `.nvmrc` and `package.json`), to build the web page
+- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), only for access from the internet (`--public`)
 
 **Client** (each visitor)
 
@@ -42,20 +43,24 @@ git clone https://github.com/vittoriatom/remembering.git
 cd remembering
 npm ci
 npm run build          # builds the web page into dist/
-./server/run.sh        # first run: creates server/.venv and downloads the models
+./server/run.sh        # first run: creates server/.venv from requirements-lock.txt and downloads the models
 ```
+
+`npm run server` does the same as `./server/run.sh`, and `npm run public` starts it with `--public`.
 
 The server prints its address, for example `http://192.168.1.20:8787`. Open that address in the browser of any computer on the same network, write a memory of the place if you like, and click **Load the place** and then **Enter the place**. The server needs about half a minute to read the place and compose the first clips; after that the music never stops.
 
-To work on the page with live reload, keep the server running and start Vite in another terminal: `npm run dev` forwards `/api` to the server on the same Mac (`AUDIO_SERVER=http://192.168.1.20:8787 npm run dev` for a server on another computer). You can also point any page at a server with `?server=http://192.168.1.20:8787`.
+To work on the page with live reload, keep the server running and start Vite in another terminal: `npm run dev` forwards `/api` to the server on the same Mac (`AUDIO_SERVER=http://192.168.1.20:8787 npm run dev` for a server on another computer). You can also point any page at a server with `?server=http://192.168.1.20:8787`, or set `VITE_AUDIO_SERVER_URL` in a `.env.local` file (copy `.env.example`).
 
 Useful server options (`./server/run.sh --help` for all of them):
 
 | Option | What it does |
 | --- | --- |
 | `--clip-seconds 60` | Length of each generated clip (max 120) |
+| `--first-clip-seconds 20` | Length of the first clip of each anchor: shorter, so the music starts sooner |
 | `--dit medium` | Larger Stable Audio 3 model: richer, about 5× slower |
 | `--no-vlm` | Skip Qwen2.5-VL: prompts from the colours of the place only |
+| `--offload auto` | Free Stable Audio 3 from memory while Qwen2.5-VL writes the prompts (`auto`: on Macs with 16 GB or less; also `always`, `never`) |
 | `--port 8787` | Port of the server |
 | `--public` | Also reachable from the internet via a Cloudflare Tunnel (needs `cloudflared`); prints a public link with a random access code |
 | `--access-code CODE` | Code needed to make music (`off` to disable); also on the local network |
@@ -99,20 +104,27 @@ It also places 1 to 6 sound sources (anchors), depending on the walkable area in
    **Focus.** If you stop and look at something from close by (within about 2.5 m) for a moment, it comes into focus. When the point you look at belongs to an object, the whole object comes into focus; otherwise, a round patch of about 60 cm around it does. The points in that zone are sampled again from the original mesh, much denser (a few millimetres apart) and with their real colours, so the scan's texture shows through, while the rest of the room dims slightly. Looking away or stepping back brings the dots back. `src/focus.js` decides what you are looking at and when; `src/focusDetail.js` builds the dense points.
 4. **Navigation.** `PointerLockControls` provide mouse look and WASD. Movement is checked against the walkable grid, so you slide along walls instead of crossing them. The minimap is drawn from the same grid.
 5. **Sound anchors.** Among the allowed spots (relevant objects, or free floor if there are fewer than two), the analysis picks the 1 to 6 that are as far apart as possible: of all the possible layouts it keeps the one where the two closest anchors are furthest from each other. The points are sampled with a fixed seed, so the same model always gives the same anchors. Each one becomes a sound anchor.
-6. **Reading the place** (`src/snapshots.js`, `server/remembering_audio/composer.py`). The page renders the dots from the starting point and, for each anchor, in four directions, and sends these images to the server with the memory you wrote and the measured colours. On the server, Qwen2.5-VL first decides one musical identity for the whole place (genre, one mood, key, tempo), then a layer for each anchor. Your words count more than the images: the server first looks in them for one main feeling (joy, serenity, love, nostalgia, sadness, anxiety, fear or anger, in Italian or English, ignoring negated words such as "non ero felice"). Each feeling has a fixed recipe of mood words, major or minor key, tempo range, genres and concrete musical descriptions (for anxiety: pulsing ostinato, dissonant tremolo strings), and the code imposes it on Qwen's answer. If the memory is short (up to 12 words) and names only one feeling, that feeling also decides the genre and the instruments of every zone. The prompts for Stable Audio 3 are assembled by code from these answers, so every anchor shares the same genre, mood, key and tempo, and a prompt never mixes opposite moods such as happy and sad.
-7. **Endless music** (`server/remembering_audio/sessions.py`, `sa3_engine.py`). Stable Audio 3 (`sm-music`, about 10× faster than real time on an M2) stays loaded on the server and generates clips of one minute for each anchor, keeping two clips ready ahead of what you are hearing.
-8. **Listening** (`src/audioClient.js`). The page downloads the clips (MP3, about 1 MB per minute) and joins them with a crossfade. Each anchor plays from its place in the room through a 3D headphone panner (HRTF): as you walk towards an anchor and look at it, its music grows louder and clearer; far away it stays faint and muffled, like music from another room. If a clip is late, the current one repeats, so there is never silence.
-9. **Dots like air** (dot shader in `src/main.js`, analysis in `src/audioClient.js`). The dots behave like molecules of air. They always drift by a few millimetres, slowly and each in its own way. Each anchor's music moves the dots of its zone as a sound wave does: they sway back and forth along the direction from the anchor, more when the music is louder. A gentle compression front starts from the anchor on the hits only when the music is rhythmic (measured by the autocorrelation of the bass attacks) and has energy (the "Low/Medium/High energy" in the prompt), so ambient music barely touches them. You are a body in this air: the dots near you step aside and are dragged along as you walk. With the walls off (C) the body is as wide as a person, so walking through a wall pushes its dots out of the way and leaves a hole of your shape, which closes behind you in about a second.
+6. **Reading the place** (`src/snapshots.js`, `server/remembering_audio/composer.py`). The page renders one overview of the dots, from the starting point towards the longest view, and sends it to the server with the memory you wrote, the measured colours and shapes of the place, and a short description of each anchor (with the object's name, if it was recognised). On the server, a single Qwen2.5-VL request decides one musical identity for the whole place (genre, one mood, key, tempo) and a layer for each anchor. Your words count more than the image: when the memory expresses a feeling, Qwen does not see the image at all, and the place only enters through its measured features. To read your words, the server first looks in them for one main feeling (joy, serenity, love, nostalgia, sadness, anxiety, fear or anger, in Italian or English, ignoring negated words such as "non ero felice"). Each feeling has a fixed recipe of mood words, major or minor key, tempo range, genres and concrete musical descriptions (for anxiety: pulsing ostinato, dissonant tremolo strings), and the code imposes it on Qwen's answer. If the memory is short (up to 12 words) and names only one feeling, that feeling also decides the genre and the instruments of every zone. The prompts for Stable Audio 3 are assembled by code from these answers, so every anchor shares the same genre, mood, key and tempo, and a prompt never mixes opposite moods such as happy and sad.
+7. **Endless music** (`server/remembering_audio/sessions.py`, `sa3_engine.py`). Stable Audio 3 (`sm-music`, about 10× faster than real time on an M2) stays loaded on the server and generates clips for each anchor: a short first clip (20 seconds, fewer diffusion steps) so the music starts sooner, then clips of one minute, always keeping two clips ready ahead of what you are hearing. Anchors that have nothing to play yet come first, then those that are about to run out and those you are closest to.
+8. **Listening** (`src/audioClient.js`). The page downloads the clips (MP3, about 1 MB per minute) and joins them with a 6-second crossfade. Each anchor plays from its place in the room through a 3D headphone panner (HRTF): as you walk towards an anchor and look at it, its music grows louder and clearer; far away it stays faint and muffled, like music from another room. If a clip is late, the current one repeats, so there is never silence.
+9. **Dots like air** (dot shader in `src/main.js`, analysis in `src/audioClient.js`). The dots behave like molecules of air. They always drift by a few millimetres, slowly and each in its own way. Each anchor's music moves the dots of its zone as a sound wave does: they sway back and forth along the direction from the anchor, more when the music is louder. A gentle compression front starts from the anchor on the hits only when the music is rhythmic (measured by the autocorrelation of the bass attacks) and has energy (the "Low/Medium/High energy" in the prompt), so ambient music barely touches them. You are a body in this air: the dots near you step aside and are dragged along as you walk. In fly / ghost mode (F), or with the walls off (C), the body is as wide as a person, so walking through a wall pushes its dots out of the way and leaves a hole of your shape, which closes behind you in about a second.
 
 ## Project structure
 
 ```
 remembering/
+├─ README.md
+├─ SETUP.md                step-by-step setup on a new computer (Italian)
+├─ project-specification.md  first prototype specification (historical: browser-only, Tone.js)
 ├─ index.html              page, start screen, minimap
-├─ package.json            dependencies (three, vite, onnxruntime-web)
+├─ package.json            dependencies (three, vite, onnxruntime-web) and npm scripts
+├─ package-lock.json       exact JavaScript versions
+├─ .nvmrc                  Node.js version (22)
+├─ .env.example            VITE_AUDIO_SERVER_URL, for a server on another origin
 ├─ vite.config.js          dev server, forwards /api to the audio server
 ├─ public/
 │  ├─ *.glb                3D models to explore (listed in the menu automatically)
+│  ├─ favicon.svg
 │  └─ models/yolo11n.onnx  YOLO11 object detection network
 ├─ src/                    web client
 │  ├─ main.js              points, shader, controls, minimap
@@ -125,7 +137,9 @@ remembering/
 │  └─ ui.js                start screen
 ├─ server/                 audio server (Python, Apple Silicon)
 │  ├─ run.sh               starts it
-│  ├─ requirements.txt
+│  ├─ requirements-lock.txt  exact tested Python versions (used by run.sh)
+│  ├─ requirements.txt     the same libraries with version ranges
+│  ├─ environment.yml      equivalent conda environment
 │  └─ remembering_audio/
 │     ├─ app.py            HTTP API, also serves dist/
 │     ├─ composer.py       place + memory -> coherent prompts (Qwen2.5-VL)
@@ -198,9 +212,9 @@ git subtree pull --prefix=stable-audio-3 https://github.com/Stability-AI/stable-
 
 ## Credits
 
-Vittoria Tomiati
-Sara Naima D'Angelo
-Damiano Carrara 
-Paolo Hernandez
+- Vittoria Tomiati
+- Sara Naima D'Angelo
+- Damiano Carrara
+- Paolo Hernandez
 
 Object recognition uses YOLO11n by [Ultralytics](https://github.com/ultralytics/ultralytics) (COCO weights, AGPL-3.0 licence).
