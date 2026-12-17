@@ -740,8 +740,6 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
     if (enclosed < ENCLOSED_MIN) continue;   // oggetti fuori dalla stanza (terrazzi, strada)
     objCandidates.push({
       x: o.x, z: o.z,
-      clearance: 1.5,
-      reachable: true,
       enclosed,
       object: o,
       features: moodAt(grid, o.x, o.z, sampleRadius),
