@@ -14,6 +14,11 @@ The answers are JSON, validated here, and the final prompts are assembled by
 code, so every anchor shares the same genre, mood, key and tempo and no prompt
 mixes opposite moods (e.g. "happy" and "sad").
 
+Before that, the memory is read for ONE main emotion (joy, serenity, love,
+nostalgia, sadness, anxiety, fear, anger: see EMOTIONS). Its recipe (mood words,
+major/minor, tempo, genre, concrete musical descriptors) is imposed on Qwen's
+answer; a short memory with a single clear feeling decides everything.
+
 If the vision model is unavailable, a deterministic fallback builds the
 prompts from both the visitor's memory text and the measured space features.
 """
@@ -35,50 +40,197 @@ TAGS = "TrackType: Music, VocalType: Instrumental"
 MOOD_GROUPS = {
     "positive": {"happy", "joyful", "cheerful", "uplifting", "euphoric", "playful", "hopeful",
                  "triumphant", "bright", "sunny", "festive", "exuberant", "carefree", "jubilant",
+                 "tender", "affectionate",
                  "upbeat", "lively", "radiant", "optimistic", "merry", "blissful"},
     "negative": {"sad", "melancholic", "melancholy", "gloomy", "somber", "sombre", "sorrowful",
                  "mournful", "dark", "despairing", "bleak", "grieving", "tragic", "bitter",
-                 "desolate", "haunting", "eerie", "lonely", "wistful", "nostalgic"},
+                 "desolate", "haunting", "eerie", "lonely", "fearful"},
+    # nostalgia is bittersweet: it can live in a major or a minor key, so it has no opposite
+    "nostalgic": {"nostalgic", "wistful", "bittersweet"},
     "calm": {"calm", "serene", "peaceful", "relaxed", "tranquil", "gentle", "still", "meditative",
              "soothing", "placid", "restful", "quiet", "soft", "dreamy"},
     "tense": {"tense", "aggressive", "anxious", "ominous", "menacing", "frantic", "chaotic",
-              "agitated", "violent", "nervous", "threatening", "furious", "restless", "intense"},
+              "agitated", "violent", "nervous", "threatening", "furious", "restless", "intense",
+              "uneasy", "angry"},
 }
 OPPOSITES = {"positive": "negative", "negative": "positive", "calm": "tense", "tense": "calm"}
+# (groups missing here, like "nostalgic", have no opposite: use OPPOSITES.get)
 
-# Bilingual IT/EN emotional cues (exact tokens + stems so Italian inflections
-# like felici/felice, primaverile/primavera, rilassante/rilassati always match).
-MEMORY_EXACT = {
-    "positive": {"sole", "amore", "gioia", "festa", "feste", "fun", "joy", "love", "sun", "glad", "bliss"},
-    "negative": {"buio", "buia", "notte", "solo", "sola", "vuoto", "vuota", "cupo", "cupa", "sad", "dark", "cold", "rain", "fear", "grief"},
-    "high_energy": {"rock", "funk", "disco", "jazz", "party", "fast", "corsa"},
-    "low_energy": {"pace", "calma", "calmo", "lento", "lenta", "sonno", "quiete", "calm", "slow", "soft", "still", "quiet"},
+# ---------------------------------------------------------------- emotions
+# The visitor's memory is read for ONE main emotion. Each emotion has a recipe that the
+# code imposes on the music (mood words, major/minor, tempo, genre, concrete musical
+# descriptors that go straight into the Stable Audio prompt), so a single word such as
+# "ansia" really sounds anxious instead of generically "not happy".
+#
+# Cues are IT/EN tokens (accents removed, lower case), matched exactly or by stem.
+# "core" words name the feeling (weight 2); "scene" words only colour it (weight 1).
+EMOTIONS = {
+    "joy": {
+        "core_exact": {"gioia", "joy", "fun", "glad", "bliss", "festa", "feste", "good", "great",
+                       "bei", "bel", "bello", "bella", "belli", "belle", "nice", "lovely", "best",
+                       "migliori", "migliore"},
+        "core_stems": ("felic", "gioi", "allegr", "sorris", "sorrid", "risat", "ridev", "ridend", "ridere",
+                       "spensierat", "eufor", "entusiasm", "divert", "festos", "festegg", "vacanz",
+                       "ottimist", "meravigli", "bellissim", "content", "splendid", "piacevol", "happ",
+                       "cheer", "laugh", "smil", "joyf", "delight", "wonderful", "celebrat", "funny",
+                       "playful", "upbeat", "uplift", "excit"),
+        "scene_exact": {"sole", "sun", "estate", "summer", "primavera", "spring"},
+        "scene_stems": ("solegg", "solare", "luminos", "colorat", "sunn", "bright", "estiv", "primaver"),
+        "recipe": {
+            "mood": ["joyful", "bright", "playful"], "quality": "major", "bpm": (100, 124),
+            "genres": ["upbeat acoustic folk", "sunny indie pop", "playful jazz", "bright bossa nova"],
+            "instruments": ["acoustic guitar", "marimba", "light percussion"],
+            "texture": "sunny bouncing groove",
+            "descriptors": "bright major-key melody, lively syncopated rhythm, cheerful",
+            "energies": ("medium", "high"), "valence": "positive", "arousal": "high",
+            "palettes": [["acoustic guitar", "marimba", "light shaker"],
+                         ["bright Rhodes piano", "warm bass", "brushed drums"],
+                         ["pizzicato strings", "glockenspiel", "flute"],
+                         ["ukulele", "kalimba", "hand percussion"]],
+        },
+    },
+    "serenity": {
+        "core_exact": {"pace", "calma", "calmo", "quiete", "peace", "calm", "quiet"},
+        "core_stems": ("tranquill", "seren", "rilass", "ripos", "peacef", "relax", "sooth", "placid", "tranquil"),
+        "scene_exact": set(),
+        "scene_stems": ("silenzi", "soffus", "gentl"),
+        "recipe": {
+            "mood": ["peaceful", "serene", "gentle"], "quality": "major", "bpm": (62, 80),
+            "genres": ["warm acoustic ambient", "gentle neoclassical", "soft lo-fi"],
+            "instruments": ["felt piano", "harp", "soft synth pad"],
+            "texture": "slow airy sustain",
+            "descriptors": "slow gentle tempo, long soft sustained chords, spacious and still",
+            "energies": ("low", "medium"), "valence": "positive", "arousal": "low",
+            "palettes": [["felt piano", "harp"], ["warm synth pad", "soft flute"],
+                         ["vibraphone", "gentle cello"], ["nylon guitar", "celesta"]],
+        },
+    },
+    "love": {
+        "core_exact": {"amore", "love", "loved", "loving", "tender", "hug", "hugs", "bacio", "baci",
+                       "kiss", "kissed", "kisses"},
+        "core_stems": ("innamor", "amav", "tenerezz", "teneram", "abbracc", "coccol", "affett", "cuddl"),
+        "scene_exact": set(),
+        "scene_stems": ("dolc",),
+        "recipe": {
+            "mood": ["tender", "warm", "affectionate"], "quality": "major", "bpm": (70, 90),
+            "genres": ["intimate acoustic ballad", "warm chamber pop", "soft jazz ballad"],
+            "instruments": ["nylon guitar", "warm strings", "soft piano"],
+            "texture": "close warm intimacy",
+            "descriptors": "tender lyrical melody, warm sweet harmonies, intimate",
+            "energies": ("low", "medium"), "valence": "positive", "arousal": "low",
+            "palettes": [["nylon guitar", "soft piano"], ["warm strings", "clarinet"],
+                         ["Rhodes piano", "upright bass"], ["harp", "solo violin"]],
+        },
+    },
+    "nostalgia": {
+        "core_exact": {"miss", "missed", "manca", "mancano", "mancava", "mancavano", "infanzia", "childhood",
+                       "wistful"},
+        "core_stems": ("nostalg", "rimpiant", "bambin", "nonn", "grandm", "grandp", "grandf"),
+        "scene_exact": {"memories", "ricordi", "once", "allora"},
+        "scene_stems": (),
+        "recipe": {
+            # major by default (good memories); minor when sadness or fear also show up
+            "mood": ["nostalgic", "bittersweet", "warm"], "quality": "major", "bpm": (68, 90),
+            "genres": ["nostalgic indie folk", "warm lo-fi", "vintage chamber pop"],
+            "instruments": ["upright piano", "music box", "soft strings"],
+            "texture": "faded vintage warmth",
+            "descriptors": "bittersweet melody, warm vintage tone, gently swaying",
+            "energies": ("low", "medium"), "valence": None, "arousal": "low",
+            "palettes": [["upright piano", "soft strings"], ["music box", "nylon guitar"],
+                         ["vintage Rhodes", "brushed drums"], ["accordion", "celesta"]],
+        },
+    },
+    "sadness": {
+        "core_exact": {"sad", "lutto", "addio", "cry", "cried", "crying", "tears", "loss", "alone", "pianto"},
+        "core_stems": ("trist", "malincon", "piang", "pians", "lacrim", "dolor", "soffer", "perdit", "mort",
+                       "solitudin", "sadn", "sorrow", "grie", "mourn", "lonel", "melanchol", "gloom",
+                       "depress", "heartbr", "abbandon"),
+        "scene_exact": {"vuoto", "vuota", "rain", "cold", "empty", "gray", "grey", "winter"},
+        "scene_stems": ("pioggi", "grigi", "invern", "fredd"),
+        "recipe": {
+            "mood": ["sad", "melancholic", "sorrowful"], "quality": "minor", "bpm": (56, 72),
+            "genres": ["intimate neoclassical", "minimalist piano", "slow post-rock"],
+            "instruments": ["felt piano", "solo cello", "soft strings"],
+            "texture": "slow fading echoes",
+            "descriptors": "slow mournful melody, sparse sustained notes, sorrowful minor harmony",
+            "energies": ("low",), "valence": "negative", "arousal": "low",
+            "palettes": [["felt piano", "solo cello"], ["bowed strings", "deep bass drone"],
+                         ["muted acoustic guitar", "clarinet"], ["ambient synth pad", "distant piano"]],
+        },
+    },
+    "anxiety": {
+        "core_exact": {"teso", "tesa", "panico", "panic", "tense", "uneasy", "restless", "stress", "stressed"},
+        "core_stems": ("ansi", "angosci", "inquiet", "agitat", "preoccup", "nervos", "tension", "anxi",
+                       "worr", "nervous", "overwhelm", "soffoc", "claustrof"),
+        "scene_exact": set(),
+        "scene_stems": (),
+        "recipe": {
+            "mood": ["anxious", "restless", "uneasy"], "quality": "minor", "bpm": (104, 128),
+            "genres": ["tense cinematic", "minimalist electronic", "dark ambient pulse"],
+            "instruments": ["tremolo strings", "pulsing synth bass", "ticking percussion"],
+            "texture": "nervous ticking pulse",
+            "descriptors": "anxious pulsing ostinato, dissonant tremolo strings, unresolved tension, restless",
+            "energies": ("medium", "high"), "valence": "negative", "arousal": "high",
+            "palettes": [["tremolo strings", "ticking percussion"], ["pulsing synth bass", "staccato piano"],
+                         ["col legno violins", "low drone"], ["glitchy electronics", "muted cello"]],
+        },
+    },
+    "fear": {
+        "core_exact": {"fear", "scared", "afraid", "scary", "dread", "creepy", "eerie", "incubo"},
+        "core_stems": ("paur", "spavent", "terror", "terrif", "timor", "orror", "horror", "fright",
+                       "haunt", "minacc", "inquietant"),
+        "scene_exact": {"buio", "buia", "dark", "darkness", "shadows"},
+        "scene_stems": ("ombr",),
+        "recipe": {
+            "mood": ["ominous", "eerie", "fearful"], "quality": "minor", "bpm": (60, 84),
+            "genres": ["dark ambient", "horror cinematic", "eerie drone"],
+            "instruments": ["low drones", "bowed metal", "sparse piano"],
+            "texture": "cold distant echoes",
+            "descriptors": "ominous low drone, eerie dissonant swells, sudden quiet hits, suspense",
+            "energies": ("low", "medium"), "valence": "negative", "arousal": None,
+            "palettes": [["low drones", "bowed metal"], ["sparse piano", "dark synth pad"],
+                         ["detuned music box", "sub bass"], ["glass harmonica", "distant timpani"]],
+        },
+    },
+    "anger": {
+        "core_exact": {"ira", "odio", "anger", "angry", "rage", "furious", "hate", "hated", "fight", "scream",
+                       "shout", "yell"},
+        "core_stems": ("rabbi", "arrabb", "furi", "odiav", "litig", "urla", "urlav", "urlar", "grida",
+                       "gridav", "gridar"),
+        "scene_exact": set(),
+        "scene_stems": (),
+        "recipe": {
+            "mood": ["angry", "furious", "aggressive"], "quality": "minor", "bpm": (118, 140),
+            "genres": ["dark industrial rock", "aggressive cinematic", "heavy post-rock"],
+            "instruments": ["distorted electric guitar", "pounding drums", "deep synth bass"],
+            "texture": "harsh driving pulse",
+            "descriptors": "aggressive distorted riffs, pounding heavy drums, harsh and loud",
+            "energies": ("high",), "valence": "negative", "arousal": "high",
+            "palettes": [["distorted electric guitar", "pounding drums"], ["deep synth bass", "taiko drums"],
+                         ["aggressive brass", "snare rolls"], ["overdriven bass", "industrial percussion"]],
+        },
+    },
 }
-MEMORY_STEMS = {
-    "positive": (
-        "felic", "gioi", "allegr", "primaver", "estiv", "estat", "solegg", "solare",
-        "festos", "festegg", "sorris", "sorrid", "risat", "rider", "spensierat",
-        "eufor", "entusiasm", "innamorat", "vivac", "colorat", "vacanz", "divertent",
-        "ottimist", "luminos", "raggiant", "meravigli", "bellissim", "content", "splendid",
-        "piacevol", "happ", "cheer", "sunn", "summer", "spring", "laugh", "smil",
-        "playful", "festiv", "upbeat", "uplift", "wonderful", "delight", "bright", "celebrat",
-    ),
-    "negative": (
-        "trist", "malincon", "nostalg", "dolor", "piang", "lacrim", "ombr", "paur",
-        "spavent", "ansi", "angosci", "tension", "inquiet", "fredd", "solitudin",
-        "abbandon", "lugubr", "tempest", "incubo", "perdit", "rimpiant", "pioggi",
-        "grigi", "invern", "melanchol", "anxio", "lonel", "gloom", "eerie", "haunt",
-        "somber", "mourn", "sorrow", "bleak", "horror", "storm", "empty",
-    ),
+# When two emotions score the same, the more specific one wins.
+EMOTION_PRIORITY = ["nostalgia", "anxiety", "fear", "anger", "sadness", "love", "serenity", "joy"]
+NEGATIVE_EMOTIONS = {"sadness", "anxiety", "fear", "anger"}
+POSITIVE_EMOTIONS = {"joy", "serenity", "love"}
+NEGATORS = {"non", "not", "no", "never", "mai", "senza", "without", "nor", "neanche", "nemmeno", "t"}
+STRONG_MAX_WORDS = 12          # a memory this short with one clear feeling: that feeling decides everything
+
+# Explicit tempo/energy words (they only change how fast or calm the music is).
+ENERGY_EXACT = {
+    "high_energy": {"rock", "funk", "disco", "jazz", "party", "fast", "corsa"},
+    "low_energy": {"lento", "lenta", "sonno", "slow", "soft"},
+}
+ENERGY_STEMS = {
     "high_energy": (
         "balla", "danz", "correr", "energ", "ritm", "veloc", "dinamic", "vivac",
         "caotic", "esplosiv", "frenetic", "moviment", "batteri", "percussion",
-        "funky", "danc", "livel", "groov", "driv", "vibran", "excit", "electr", "intens",
+        "funky", "danc", "livel", "groov", "driv", "vibran", "electr", "intens",
     ),
     "low_energy": (
-        "silenzi", "respir", "dorm", "medit", "immobil", "sospes", "dolc", "legger",
-        "soffus", "tranquill", "ripos", "rilass", "notturn", "seren", "peace",
-        "sleep", "gentl", "ambient", "sooth", "relax", "placid",
+        "respir", "dorm", "medit", "immobil", "sospes", "legger", "notturn", "sleep", "ambient",
     ),
 }
 
@@ -135,6 +287,8 @@ LAYER_PALETTES = {
 }
 
 GENERIC_DARK_GENRES = {"classical", "ambient", "ambient cinematic", "cinematic", "orchestral", "chamber music"}
+# words of light, easy-going genres that do not fit sadness, anxiety, fear or anger
+SOFT_GENRE_WORDS = {"bossa", "nova", "lofi", "lo", "fi", "lounge", "upbeat", "sunny", "happy", "funk", "disco", "dance"}
 
 STOP_TAIL = {
     "a", "an", "the", "and", "or", "with", "of", "to", "in", "on", "by", "for", "like", "as",
@@ -174,26 +328,77 @@ def _mood_groups(words) -> set[str]:
 
 
 def _count_cues(toks: set[str], group: str) -> int:
-    exact = MEMORY_EXACT[group]
-    stems = MEMORY_STEMS[group]
+    exact = ENERGY_EXACT[group]
+    stems = ENERGY_STEMS[group]
     return sum(1 for t in toks if t in exact or any(t.startswith(st) for st in stems))
 
 
+def _emotion_hit(tok: str, emo: dict) -> int:
+    """2 if the word names the feeling, 1 if it only colours it, 0 otherwise."""
+    if tok in emo["core_exact"] or any(tok.startswith(st) for st in emo["core_stems"]):
+        return 2
+    if tok in emo["scene_exact"] or any(tok.startswith(st) for st in emo["scene_stems"]):
+        return 1
+    return 0
+
+
+def detect_emotion(memory: str) -> dict:
+    """Main emotion of the memory: {emotion, strong, scores, core}.
+
+    A cue preceded (within 3 words) by a negation does not count; a negated happy or
+    calm word ("non ero felice", "not happy") counts as a little sadness instead.
+    """
+    toks = _tokens(memory or "")
+    scores = {k: 0 for k in EMOTIONS}
+    core = {k: 0 for k in EMOTIONS}
+    for i, t in enumerate(toks):
+        negated = any(w in NEGATORS for w in toks[max(0, i - 3):i])
+        for name, emo in EMOTIONS.items():
+            w = _emotion_hit(t, emo)
+            if not w:
+                continue
+            if negated:
+                if name in POSITIVE_EMOTIONS:
+                    scores["sadness"] += 1
+                continue
+            scores[name] += w
+            if w == 2:
+                core[name] += 1
+    best = max(scores.values())
+    if best == 0:
+        return {"emotion": None, "strong": False, "scores": scores, "core": core}
+    emotion = next(e for e in EMOTION_PRIORITY if scores[e] == best)
+    others_core = sum(c for e, c in core.items() if e != emotion)
+    strong = len(toks) <= STRONG_MAX_WORDS and core[emotion] > 0 and others_core == 0
+    return {"emotion": emotion, "strong": strong, "scores": scores, "core": core}
+
+
+def emotion_recipe(sig: dict) -> dict | None:
+    """The recipe of the detected emotion (nostalgia turns minor next to sadness or fear)."""
+    emo = sig.get("emotion")
+    if not emo:
+        return None
+    r = dict(EMOTIONS[emo]["recipe"])
+    if emo == "nostalgia":
+        sc = sig.get("scores") or {}
+        neg = sum(sc.get(e, 0) for e in NEGATIVE_EMOTIONS)
+        pos = sum(sc.get(e, 0) for e in POSITIVE_EMOTIONS)
+        if neg > pos:
+            r["quality"] = "minor"
+            r["descriptors"] = "bittersweet minor melody, faded vintage tone, gently swaying"
+    return r
+
+
 def detect_memory_signal(memory: str) -> dict:
-    """Extract valence, arousal and any explicit key/genre hints from IT/EN text."""
+    """Main emotion, valence, arousal and any explicit key/genre hints from IT/EN text."""
     toks = set(_tokens(memory or ""))
-    pos_hits = _count_cues(toks, "positive")
-    neg_hits = _count_cues(toks, "negative")
+    emo = detect_emotion(memory)
+    recipe = emotion_recipe(emo)
+    valence = recipe["valence"] if recipe else None
+
     hi_hits = _count_cues(toks, "high_energy")
     lo_hits = _count_cues(toks, "low_energy")
-
-    valence = None
-    if pos_hits > neg_hits:
-        valence = "positive"
-    elif neg_hits > pos_hits:
-        valence = "negative"
-
-    arousal = None
+    arousal = recipe["arousal"] if recipe else None
     if hi_hits > lo_hits:
         arousal = "high"
     elif lo_hits > hi_hits:
@@ -207,6 +412,9 @@ def detect_memory_signal(memory: str) -> dict:
 
     explicit_classical = bool(toks & {"classica", "classico", "classical", "ambient", "orchestra", "orchestrale"})
     return {
+        "emotion": emo["emotion"],
+        "strong": emo["strong"],
+        "scores": emo["scores"],
         "valence": valence,
         "arousal": arousal,
         "explicit_quality": explicit_quality,
@@ -228,7 +436,7 @@ def coherent_mood(raw) -> list[str]:
         if not word or word in kept or looks_italian(word):
             continue
         g = _mood_groups(_tokens(word))
-        if any(OPPOSITES[x] in groups for x in g):
+        if any(OPPOSITES.get(x) in groups for x in g):
             continue
         groups |= g
         kept.append(word)
@@ -243,7 +451,7 @@ def conflicts_with(text: str, mood_words: list[str], key: str = "") -> bool:
     # reject overtly sad/melancholic layer descriptions.
     if "major" in (key or "").lower() and "negative" not in groups:
         groups.add("positive")
-    return any(OPPOSITES[g] in groups for g in _mood_groups(_tokens(text)))
+    return any(OPPOSITES.get(g) in groups for g in _mood_groups(_tokens(text)))
 
 
 def normalize_key(raw, prefer_major: bool = False) -> str | None:
@@ -347,56 +555,39 @@ def describe_features(f: dict | None, with_size: bool = False) -> str:
 
 
 # ---------------------------------------------------------------- fallback
+def _bpm_in(rng: tuple[int, int], t: float) -> int:
+    """A tempo inside the recipe range; t in 0..1 (e.g. the brightness of the place)."""
+    t = max(0.0, min(1.0, t))
+    return int(round(rng[0] + (rng[1] - rng[0]) * t))
+
+
+def identity_from_recipe(recipe: dict, emotion: str, warm: float = 0.5, bright: float = 0.5) -> dict:
+    if recipe["quality"] == "major":
+        key = "D major" if warm >= 0.5 else "G major"
+    else:
+        key = "D minor" if warm >= 0.5 else "A minor"
+    return {
+        "genre": recipe["genres"][0],
+        "mood": list(recipe["mood"]),
+        "key": key,
+        "bpm": _bpm_in(recipe["bpm"], 0.35 + bright * 0.3),
+        "instruments": list(recipe["instruments"]),
+        "texture": recipe["texture"],
+        "emotion": emotion,
+        "descriptors": recipe["descriptors"],
+    }
+
+
 def fallback_identity(space: dict, memory: str = "") -> dict:
     b, w = float(space.get("bright", 0.5)), float(space.get("warm", 0.5))
     sig = detect_memory_signal(memory)
 
-    if sig["valence"] == "positive":
-        if sig["arousal"] == "high":
-            return {
-                "genre": "upbeat indie pop",
-                "mood": ["joyful", "lively"],
-                "key": "G major" if w >= 0.5 else "F major",
-                "bpm": 116,
-                "instruments": ["acoustic guitar", "marimba", "brushed drums"],
-                "texture": "crisp sunny groove",
-            }
-        if sig["arousal"] == "low":
-            return {
-                "genre": "warm acoustic folk",
-                "mood": ["hopeful", "serene"],
-                "key": "C major",
-                "bpm": 86,
-                "instruments": ["acoustic guitar", "soft piano", "harp"],
-                "texture": "sunlit warm resonance",
-            }
-        return {
-            "genre": "upbeat acoustic folk",
-            "mood": ["joyful", "sunny"],
-            "key": "D major" if w >= 0.5 else "G major",
-            "bpm": int(round(102 + b * 14)),
-            "instruments": ["acoustic guitar", "bright Rhodes piano", "light percussion"],
-            "texture": "warm lively rhythm",
-        }
-
-    if sig["valence"] == "negative":
-        if sig["arousal"] == "high":
-            return {
-                "genre": "dark cinematic rock",
-                "mood": ["tense", "dramatic"],
-                "key": "E minor",
-                "bpm": 110,
-                "instruments": ["bowed cello", "muted electric guitar", "deep drums"],
-                "texture": "driving shadowy pulse",
-            }
-        return {
-            "genre": "intimate neoclassical",
-            "mood": ["melancholic", "tender"],
-            "key": "D minor" if w >= 0.5 else "A minor",
-            "bpm": int(round(62 + b * 14)),
-            "instruments": ["felt piano", "warm cello", "soft strings"],
-            "texture": "close intimate reverb",
-        }
+    recipe = emotion_recipe(sig)
+    if recipe:
+        ident = identity_from_recipe(recipe, sig["emotion"], w, b)
+        if sig["explicit_quality"]:
+            ident["key"] = _force_key_quality(ident["key"], sig["explicit_quality"])
+        return ident
 
     if sig["arousal"] == "high":
         return {
@@ -437,6 +628,8 @@ def fallback_identity(space: dict, memory: str = "") -> dict:
 
 
 def _palette_for(identity: dict) -> list[list[str]]:
+    if identity.get("emotion") in EMOTIONS:
+        return EMOTIONS[identity["emotion"]]["recipe"]["palettes"]
     groups = _mood_groups(_tokens(" ".join(identity.get("mood") or [])))
     bpm = int(identity.get("bpm", 80))
     if "positive" in groups:
@@ -449,6 +642,9 @@ def _palette_for(identity: dict) -> list[list[str]]:
 
 
 def _default_energy_for(identity: dict, f: dict | None) -> str:
+    if identity.get("emotion") in EMOTIONS:
+        allowed = EMOTIONS[identity["emotion"]]["recipe"]["energies"]
+        return allowed[-1] if float((f or {}).get("detail", 0.4)) >= 0.55 else allowed[0]
     groups = _mood_groups(_tokens(" ".join(identity.get("mood") or [])))
     bpm = int(identity.get("bpm", 80))
     detail = float((f or {}).get("detail", 0.4))
@@ -505,9 +701,15 @@ def build_prompt(identity: dict, layer: dict, memory_hint: str = "") -> str:
     elif "negative" in groups and "minor" in key.lower():
         feel = ", minor-key harmony"
 
+    if identity.get("descriptors"):
+        feel = ""            # the emotion's descriptors already say it, more precisely
     lead = f"{identity['genre'][:1].upper()}{identity['genre'][1:]} instrumental in {key}, {mood}{feel}"
     sentences = [lead]
     so_far = lead
+    if identity.get("descriptors"):
+        d = identity["descriptors"]
+        sentences.append(d[:1].upper() + d[1:])
+        so_far += " " + d
 
     if inst:
         layer_tex = layer.get("texture") or ""
@@ -575,25 +777,18 @@ class Composer:
                if memory else "The visitor wrote nothing: read the mood from the space itself.\n")
 
         guidance = ""
-        if signal["valence"] == "positive" and signal["arousal"] == "low":
+        recipe = emotion_recipe(signal)
+        if recipe:
+            lo, hi = recipe["bpm"]
+            name = signal["emotion"].upper()
             guidance = (
-                "IMPORTANT: The memory is HAPPY and RELAXED / PEACEFUL. Choose a MAJOR key "
-                "(e.g. C major, G major, D major, F major), warm joyful-yet-gentle mood words "
-                "(e.g. happy, sunny, peaceful — NEVER melancholic or sad!), a sunlit acoustic genre "
-                "(such as warm acoustic folk, gentle bossa nova, sunny indie acoustic), and a gentle tempo (80-98 BPM).\n"
+                f"IMPORTANT: The main feeling of this memory is {name}. The music must clearly sound "
+                f"{', '.join(recipe['mood'])} ({recipe['descriptors']}). Use a {recipe['quality'].upper()} key, "
+                f"a tempo of {lo}-{hi} BPM and a genre such as {', '.join(recipe['genres'])}. "
+                "Do not soften it into generic calm or generic sad music.\n"
             )
-        elif signal["valence"] == "positive":
-            guidance = (
-                "IMPORTANT: The memory is HAPPY / POSITIVE. Choose a MAJOR key "
-                "(e.g. C major, G major, D major, F major), uplifting/joyful mood words (NEVER melancholic or sad!), "
-                "a fitting lively genre (upbeat acoustic folk, sunny bossa nova, warm indie pop, playful jazz, bright orchestral pop), "
-                "and a brisk tempo (95-126 BPM).\n"
-            )
-        elif signal["valence"] == "negative":
-            guidance = (
-                "IMPORTANT: The memory is SAD / DARK / NOSTALGIC. Choose a MINOR key and fitting "
-                "mood/genre (neoclassical, dark cinematic, post-rock, moody jazz, minimalist piano).\n"
-            )
+            if signal.get("strong"):
+                guidance += f"The visitor wrote almost only this feeling: let {name} dominate every zone.\n"
 
         zones_desc = "\n".join(
             f'- {a["id"]} (hint: "{a.get("title") or a["id"]}"): {describe_features(a.get("features"))}'
@@ -674,7 +869,7 @@ class Composer:
             texture = ""
 
         instruments = [i for i in _clean_list(raw.get("instruments")) if "<" not in i] or fb["instruments"]
-        return {
+        ident = {
             "genre": genre,
             "mood": mood,
             "key": key,
@@ -682,6 +877,47 @@ class Composer:
             "instruments": instruments,
             "texture": texture,
         }
+        recipe = emotion_recipe(sig)
+        if recipe:
+            ident = self._apply_recipe(ident, recipe, sig)
+        return ident
+
+    @staticmethod
+    def _apply_recipe(ident: dict, recipe: dict, sig: dict) -> dict:
+        """The emotion of the memory wins over Qwen: mood, key quality, tempo, and (when the
+        memory is short and clear) genre, instruments and texture too."""
+        r_groups = _mood_groups(_tokens(" ".join(recipe["mood"])))
+        # nostalgia has no direction of its own: its key decides which words clash with it
+        r_groups.add("positive" if recipe["quality"] == "major" else "negative")
+        def compatible(word: str) -> bool:
+            return not any(OPPOSITES.get(g) in r_groups for g in _mood_groups(_tokens(word)))
+
+        if sig.get("strong"):
+            ident["mood"] = list(recipe["mood"])
+            ident["genre"] = ident["genre"] if ident["genre"] in recipe["genres"] else recipe["genres"][0]
+            ident["instruments"] = list(recipe["instruments"])
+            ident["texture"] = recipe["texture"]
+        else:
+            extra = [w for w in ident["mood"] if w not in recipe["mood"] and compatible(w)]
+            ident["mood"] = list(recipe["mood"][:2]) + extra[:1]
+            # a genre whose words go against the feeling is replaced
+            if not compatible(ident["genre"]) or (
+                    recipe["valence"] == "negative" and set(_tokens(ident["genre"])) & SOFT_GENRE_WORDS) or (
+                    recipe["quality"] == "major" and ident["genre"] in GENERIC_DARK_GENRES
+                    and not sig.get("explicit_classical")):
+                ident["genre"] = recipe["genres"][0]
+            if ident["texture"] and not compatible(ident["texture"]):
+                ident["texture"] = recipe["texture"]
+
+        if not sig.get("explicit_quality"):
+            ident["key"] = _force_key_quality(ident["key"], recipe["quality"])
+        lo, hi = recipe["bpm"]
+        if not lo <= ident["bpm"] <= hi:
+            ident["bpm"] = _bpm_in(recipe["bpm"], 0.5)
+        ident["emotion"] = sig["emotion"]
+        ident["strong"] = bool(sig.get("strong"))
+        ident["descriptors"] = recipe["descriptors"]
+        return ident
 
     def _validate_layer(self, raw, identity: dict, features: dict, idx: int,
                         used_instruments: list[str] | None = None,
@@ -698,6 +934,11 @@ class Composer:
             texture = ""
 
         instruments = [i for i in _clean_list(raw.get("instruments"), 3) if "<" not in i] or fb["instruments"]
+        # a short memory with one clear feeling: the zones use that feeling's instruments
+        if identity.get("strong") and identity.get("emotion") in EMOTIONS:
+            pal = EMOTIONS[identity["emotion"]]["recipe"]["palettes"]
+            instruments = list(pal[idx % len(pal)])
+            texture = ""
         # If the model repeated the exact same instrument set as earlier zones, swap to a fresh palette
         # and drop the old texture so it never mentions a swapped-out instrument.
         if used_inst_set and all(i.lower() in used_inst_set for i in instruments):
@@ -716,6 +957,11 @@ class Composer:
         id_groups = _mood_groups(_tokens(" ".join(identity["mood"])))
         if energy == "low" and identity["bpm"] >= 98 and ("positive" in id_groups or "calm" not in id_groups):
             energy = "medium"
+        if identity.get("emotion") in EMOTIONS:
+            allowed = EMOTIONS[identity["emotion"]]["recipe"]["energies"]
+            if energy not in allowed:
+                order = ["low", "medium", "high"]
+                energy = min(allowed, key=lambda e: abs(order.index(e) - order.index(energy)))
 
         title = _clean(raw.get("title"), 40)
         tl = title.lower()
