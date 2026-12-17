@@ -757,7 +757,7 @@ function extractSpaceAndAnchors({ grid, dist, eye, roomH, width, depth, walkArea
   }
   // tutto ciò che serve per scegliere le ancore resta in anchorCtx: quando il riconoscimento
   // degli oggetti aggiunge le etichette, reselectAnchors() le sceglie di nuovo
-  const anchorCtx = { insideArea, pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye };
+  const anchorCtx = { pool, objCandidates, targetCount, minSep, roomDiag, avg, startX, startZ, eye };
   const anchors = buildAnchors(anchorCtx);
   return { spaceFeatures, anchors, objects, anchorCtx };
 }

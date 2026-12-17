@@ -82,7 +82,7 @@ const PR = renderer.getPixelRatio();
 // =====================================================================
 //  EFFETTO A PALLINI
 // =====================================================================
-const MAX_PULSE_ANCHORS = 8;          // il server usa al massimo 6 ancore
+const MAX_PULSE_ANCHORS = 6;          // come il limite del server (l'analisi ne sceglie al massimo 5)
 const BODY_TRAIL = 16;                // posizioni del corpo ricordate: una ogni 75 ms, scia di ~1.1 s
 const BODY_R_WALKING = 0.18;          // m: con i muri attivi si sfiorano appena
 const BODY_R_GHOST = 0.38;            // m: attraversando i muri il corpo è largo come una persona
@@ -503,7 +503,6 @@ async function loadScene(source = currentSource) {
   setAudioHud('');
   disposeAnchorMarkers();
   disposeCloud();
-  ui.setAnchors([]);
   ui.setMusicState(null);
   minimap.style.display = 'none';
 
@@ -558,7 +557,7 @@ async function loadScene(source = currentSource) {
       const { detectObjects } = await import('./detect.js');
       const res = await detectObjects({
         renderer, gltfRoot, world, canStand, skipNames: SKIP_NAMES,
-        onProgress: (f, msg) => { if (msg) setStatus(msg); },
+        onProgress: (_, msg) => { if (msg) setStatus(msg); },
         isCancelled,
         keepViews: DEBUG_DETECT,
       });
@@ -596,7 +595,6 @@ async function loadScene(source = currentSource) {
   camera.position.set(world.start.x, eyeY, world.start.z);
   camera.rotation.set(0, world.start.yaw, 0);
   buildMinimap();
-  ui.setAnchors(world.anchors);
   moodTimer = 1;
   modelLoaded = true;
   minimap.style.display = 'block';

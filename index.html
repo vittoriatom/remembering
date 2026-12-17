@@ -36,12 +36,6 @@
     #setup-panel input[type="text"]:focus,
     #setup-panel select:focus { border-color: rgba(255, 214, 140, .55); }
     #setup-panel select option { background: #14141d; color: #fff; }
-    #anchors-list { display: flex; flex-wrap: wrap; gap: 6px; }
-    .anchor-chip { font-size: 11px; padding: 4px 8px; border-radius: 999px;
-                   background: rgba(255, 214, 140, .1); border: 1px solid rgba(255, 214, 140, .28);
-                   color: rgba(255, 236, 200, .92); }
-    .anchor-chip span { opacity: .6; margin-right: 4px; font-family: monospace; }
-    .anchor-chip em { opacity: .58; font-style: normal; margin-left: 4px; font-size: 10px; }
     .file-btn { position: relative; display: inline-flex; align-items: center; justify-content: center;
                 padding: 8px 12px; border-radius: 6px; font-size: 12px; cursor: pointer;
                 background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.22);
@@ -51,11 +45,6 @@
     #file-name { font-size: 11px; opacity: .7; overflow: hidden; text-overflow: ellipsis;
                  white-space: nowrap; min-height: 14px; }
     .actions-row { display: flex; gap: 8px; margin-top: 2px; }
-    #regen-btn { padding: 10px 12px; border-radius: 7px; border: 1px solid rgba(255, 214, 140, .34);
-                 background: rgba(255, 214, 140, .12); color: #ffecc8; font-size: 12px;
-                 cursor: pointer; white-space: nowrap; transition: background .15s, opacity .15s; }
-    #regen-btn:hover:not(:disabled) { background: rgba(255, 214, 140, .24); }
-    #regen-btn:disabled { opacity: .4; cursor: wait; }
     #enter-btn { flex: 1; padding: 10px 16px; border-radius: 7px; border: 1px solid rgba(255,255,255,.32);
                  background: rgba(255,255,255,.15); color: #fff; font-size: 14px; letter-spacing: .05em;
                  cursor: pointer; transition: background .15s, opacity .15s; }
