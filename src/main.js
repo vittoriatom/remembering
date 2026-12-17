@@ -367,6 +367,18 @@ function readTexture(tex, cache) {
   return decoded;
 }
 
+// numeri pseudo-casuali ripetibili (mulberry32): a parità di seme danno sempre la stessa sequenza
+function seededRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function meshArea(mesh) {
   const g = mesh.geometry, p = g.attributes.position, idx = g.index;
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
@@ -420,7 +432,8 @@ async function meshToPoints(root, onProgress, isCancelled) {
     const tex = readTexture(mat?.map, texCache);
     const baseColor = mat?.color || new THREE.Color(0.7, 0.7, 0.7);
     const hasVertexColor = !!mesh.geometry.attributes.color;
-    const sampler = new MeshSurfaceSampler(mesh).build();
+    // generatore con seme fisso: stesso modello → stessi punti → stessa analisi e stesse ancore
+    const sampler = new MeshSurfaceSampler(mesh).setRandomGenerator(seededRandom(i + 1)).build();
     for (let j = 0; j < count; j++) {
       sampler.sample(p, nrm, c, uv);
       p.applyMatrix4(mesh.matrixWorld);
