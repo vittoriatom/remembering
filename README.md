@@ -1,8 +1,4 @@
-# Remembering
-
-**Walk inside a remembered place.**
-
-Remembering turns a 3D-scanned place into a walkable cloud of dots, with music generated for that place that changes as you move. The page runs in the browser; the music is composed by an Apple Silicon Mac running [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3).
+<img src="docs/remembering.jpeg" width="100%" alt="REMEMBERING. Walk inside a remembered place. A real place, scanned in 3D, becomes a walkable cloud of dots. Its music is composed from your memory of the place. Team: Vittoria Tomiati, Sara Naima D'Angelo, Damiano Carrara, Paolo Hernandez. Scan shown: The Hallwyl Museum, by Thomas Flynn (CC BY 4.0), rendered by our program.">
 
 ## Features
 
@@ -86,7 +82,7 @@ remembering/
 ├─ public/                 3D models (*.glb) and the YOLO11 network
 ├─ server/                 audio server (Python, MLX): run.sh, remembering_audio/
 ├─ stable-audio-3/         Stable Audio 3 by Stability AI (pre-trained)
-├─ docs/how-it-works.md    technical details
+├─ docs/                   technical details (how-it-works.md) and the README picture
 └─ SETUP.md                setup on a new computer
 ```
 
