@@ -55,6 +55,7 @@ To open the server to the internet, start it with `--access-code` and publish it
 ## Your own places
 
 Put any `.glb` model in `public/` and it appears in the menu; or load a local file with **Load .glb**. Textured meshes from 3D scans work best. `?model=file.glb` in the address opens a model directly.
+You can create your own render by using **PolyCam**.
 
 ## Server options
 
