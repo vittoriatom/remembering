@@ -198,7 +198,7 @@ export async function detectObjects({
   const t0 = performance.now();
   const objects = world.objects || [];
   if (!objects.length || !world.grid?.objLabel || !world.anchorCtx) return { labeled: 0, views: 0, ms: 0 };
-  if (!renderer.capabilities.isWebGL2) throw new Error('serve WebGL2');
+  if (!renderer.capabilities.isWebGL2) throw new Error('WebGL2 is required');
 
   onProgress(0, 'Loading the network that recognises objects...');
   const { ort, session } = await getSession();
