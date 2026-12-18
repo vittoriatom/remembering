@@ -2,9 +2,10 @@
 
 One session = one browser that is walking through a place. Each anchor of the
 place has its own endless stream ("one radio per anchor"): the worker keeps
-every stream a couple of clips ahead of what the browser is playing, and gives
-priority to streams that are about to run out and to the ones the listener is
-closest to. Sessions whose browser stops polling are stopped and deleted.
+every stream a couple of clips ahead of what the browser is playing. Every
+anchor gets its first (short) clip before any anchor gets a second one; then the
+streams with the fewest clips ready come first, and among them the ones the
+listener is closest to. Sessions whose browser stops polling are stopped and deleted.
 """
 from __future__ import annotations
 

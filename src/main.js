@@ -23,37 +23,37 @@ import {
 } from './audioClient.js';
 
 // =====================================================================
-//  IMPOSTAZIONI
-//  Puoi scegliere un modello in public/, caricare un .glb locale dalla UI
-//  oppure aprire la pagina con  ?model=nomefile.glb .
-//  Tutto il resto (pavimento, scala, partenza, mappa, musica) è automatico.
+//  SETTINGS
+//  You can pick a model in public/, load a local .glb from the UI
+//  or open the page with  ?model=filename.glb .
+//  Everything else (floor, scale, start, map, music) is automatic.
 // =====================================================================
 const INITIAL_MODEL = new URLSearchParams(location.search).get('model') || 'render_gtahouse.glb';
-const MIN_POINTS = 600000;        // minimo di punti, anche per modelli piccoli
-const MAX_POINTS = 3000000;       // massimo di punti (abbassalo, es. 1500000, se il computer è lento)
-const POINTS_PER_M2 = 2500;       // densità: il numero di punti segue la superficie del modello
-const EYE_HEIGHT = 1.6;           // altezza degli occhi sopra il pavimento (metri)
-const MODEL_CREDIT = '';          // es. 'Modello 3D: Nome Autore · CC BY 4.0' (appare in basso a sinistra)
-const SKIP_NAMES = /floor.?plan|mirror/i;   // oggetti da non trasformare in punti
-// riconoscimento degli oggetti con la rete neurale: si spegne con ?detect=0
+const MIN_POINTS = 600000;        // minimum number of points, also for small models
+const MAX_POINTS = 3000000;       // maximum number of points (lower it, e.g. 1500000, on a slow computer)
+const POINTS_PER_M2 = 2500;       // density: the number of points follows the surface of the model
+const EYE_HEIGHT = 1.6;           // eye height above the floor (metres)
+const MODEL_CREDIT = '';          // e.g. '3D model: Author Name · CC BY 4.0' (shown at the bottom left)
+const SKIP_NAMES = /floor.?plan|mirror/i;   // objects not to turn into points
+// object recognition with the neural network: turned off with ?detect=0
 const DETECT_OBJECTS = new URLSearchParams(location.search).get('detect') !== '0';
-const DEBUG_DETECT = new URLSearchParams(location.search).has('debugdetect');   // tiene le foto in window.rememberingDetect
-// Tasti: i visitatori hanno quelli essenziali (WASD, Maiusc, F volo/fantasma, Z/X pallini, M mappa, Esc).
-// Gli altri (B, G, C, P) restano per chi sviluppa: si attivano aprendo la pagina con ?dev=1
+const DEBUG_DETECT = new URLSearchParams(location.search).has('debugdetect');   // keeps the pictures in window.rememberingDetect
+// Keys: visitors get the essential ones (WASD, Shift, F fly/ghost, Z/X dots, M map, Esc).
+// The others (B, G, C, P) are for developers: they are turned on by opening the page with ?dev=1
 const DEV_KEYS = new URLSearchParams(location.search).has('dev');
 const USER_KEYS = new Set(['KeyM', 'KeyZ', 'KeyX', 'KeyF']);
 
 // =====================================================================
-//  STATO
+//  STATE
 // =====================================================================
-let world = null;                 // risultato dell'analisi (si riempie dopo il caricamento)
-let musicState = null;            // stato della sessione sul server audio (Stable Audio 3)
+let world = null;                 // result of the analysis (filled in after loading)
+let musicState = null;            // state of the session on the audio server (Stable Audio 3)
 let modelLoaded = false;
-let focus = null;                 // messa a fuoco (si crea dopo il caricamento)
-let detailSampler = null;         // riprende i punti fitti dalla mesh per la zona a fuoco
-let detailPoints = null;          // i punti fitti attualmente in scena
-let detailJob = null;             // { key, c } della zona in preparazione
-let detailAmt = 0;                // 0..1, passaggio dai pallini normali a quelli fitti
+let focus = null;                 // focus (created after loading)
+let detailSampler = null;         // takes the dense points again from the mesh for the focus zone
+let detailPoints = null;          // the dense points currently in the scene
+let detailJob = null;             // { key, c } of the zone being prepared
+let detailAmt = 0;                // 0..1, blend from the normal dots to the dense ones
 let focusOn = true;
 let collisions = true;
 let flyMode = false;
@@ -62,11 +62,11 @@ let currentCloudPoints = null;
 let loadGeneration = 0;
 let musicGeneration = 0;
 let currentSource = { url: '/' + INITIAL_MODEL, name: INITIAL_MODEL, isBlob: false };
-let needsLoad = true;             // il .glb si scarica solo quando si preme "Load the place", non all'apertura della pagina
+let needsLoad = true;             // the .glb is downloaded only when "Load the place" is pressed, not when the page opens
 let readySummary = '';
 
 // =====================================================================
-//  SCENA
+//  SCENE
 // =====================================================================
 const BG = 0x0b0b0f;
 const scene = new THREE.Scene();
@@ -81,31 +81,31 @@ document.body.appendChild(renderer.domElement);
 const PR = renderer.getPixelRatio();
 
 // =====================================================================
-//  EFFETTO A PALLINI
+//  DOT EFFECT
 // =====================================================================
-const MAX_PULSE_ANCHORS = 6;          // come il limite del server (l'analisi ne sceglie al massimo 5)
-const BODY_TRAIL = 16;                // posizioni del corpo ricordate: una ogni 75 ms, scia di ~1.1 s
-const BODY_R_WALKING = 0.18;          // m: con i muri attivi si sfiorano appena
-const BODY_R_GHOST = 0.38;            // m: attraversando i muri il corpo è largo come una persona
+const MAX_PULSE_ANCHORS = 6;          // same as the server's limit (the analysis picks at most 6)
+const BODY_TRAIL = 16;                // body positions remembered: one every 75 ms, a trail of ~1.1 s
+const BODY_R_WALKING = 0.18;          // m: with the walls on they are barely brushed
+const BODY_R_GHOST = 0.38;            // m: going through walls the body is as wide as a person
 let dotMotion = true;
 
-// La grandezza dei pallini si calcola da sola: segue la distanza media tra i punti
-// del modello (più punti per m² = pallini più piccoli) e l'altezza della finestra.
-// dotScale = diametro del pallino diviso la distanza tra i punti.
-// I punti sono sparsi a caso, quindi una parte di sfondo resta sempre visibile:
-//   0.9 (minimo)  ~ metà superficie vuota, effetto "polvere"
-//   1.3 (default) ~ un quarto vuoto, pallini ben leggibili
-//   2.1 (massimo) quasi pieno, effetto "pittura" senza diventare macchie
-// Z / X lo cambiano, ma sempre dentro [DOT_SCALE_MIN, DOT_SCALE_MAX].
+// The dot size is worked out by itself: it follows the average distance between the points
+// of the model (more points per m² = smaller dots) and the window height.
+// dotScale = dot diameter divided by the distance between points.
+// The points are scattered at random, so some background always shows through:
+//   0.9 (minimum) ~ half the surface empty, a "dust" look
+//   1.3 (default) ~ a quarter empty, clearly readable dots
+//   2.1 (maximum) almost solid, a "painted" look without turning into blotches
+// Z / X change it, but always within [DOT_SCALE_MIN, DOT_SCALE_MAX].
 const DOT_SCALE_DEFAULT = 1.3;
 const DOT_SCALE_MIN = 0.9;
 const DOT_SCALE_MAX = 2.1;
-const DOT_SCALE_STEP = 1.1;       // ogni pressione di Z / X cambia la grandezza del 10%
-const DOT_NEAR = 0.6;             // fino a questa distanza (m) le superfici restano piene
-const DOT_MIN_PX = 1.6;           // i pallini lontani non scendono sotto questa misura (px)
-const DOT_MAX_VIEW = 0.05;        // e i vicini non superano questa frazione dell'altezza dello schermo
+const DOT_SCALE_STEP = 1.1;       // each press of Z / X changes the size by 10%
+const DOT_NEAR = 0.6;             // up to this distance (m) surfaces stay solid
+const DOT_MIN_PX = 1.6;           // distant dots never get smaller than this (px)
+const DOT_MAX_VIEW = 0.05;        // and near ones never exceed this fraction of the screen height
 let dotScale = DOT_SCALE_DEFAULT;
-let pointSpacing = 0.02;          // distanza media tra i punti (m), si aggiorna a ogni modello
+let pointSpacing = 0.02;          // average distance between points (m), updated for each model
 const gpuMaxPoint = renderer.getContext().getParameter(renderer.getContext().ALIASED_POINT_SIZE_RANGE)[1] || 64;
 
 const dotMaterial = new THREE.ShaderMaterial({
@@ -119,7 +119,7 @@ const dotMaterial = new THREE.ShaderMaterial({
     uFogAmt:   { value: 0.85 },
     uContrast: { value: 1.25 },
     uTime:        { value: 0 },
-    uMotion:      { value: 1 },        // 0 = pallini fermi (tasto B)
+    uMotion:      { value: 1 },        // 0 = still dots (B key)
     uAnchorCount: { value: 0 },
     uAnchor:      { value: Array.from({ length: MAX_PULSE_ANCHORS }, () => new THREE.Vector4()) },
     uPulse:       { value: Array.from({ length: MAX_PULSE_ANCHORS }, () => new THREE.Vector4(0, 0, 99, 0)) },
@@ -130,7 +130,7 @@ const dotMaterial = new THREE.ShaderMaterial({
     uBodyR:       { value: 0.18 },
     uCam:         { value: new THREE.Vector3(0, -1000, 0) },
     uCamVel:      { value: new THREE.Vector3() },
-    // messa a fuoco (vedi focus.js): zona = riquadro (centro, mezze misure) arrotondato di uFocusR
+    // focus (see focus.js): zone = box (centre, half sizes) rounded by uFocusR
     uFocusC:     { value: new THREE.Vector3() },
     uFocusH:     { value: new THREE.Vector3() },
     uFocusR:     { value: 0.5 },
@@ -139,7 +139,7 @@ const dotMaterial = new THREE.ShaderMaterial({
     uFocusBoost: { value: FOCUS.BOOST },
     uFocusDim:   { value: FOCUS.DIM },
     uSizeCap:    { value: 64 },
-    uDetailLayer: { value: 0 },  // 1 = è lo strato dei punti fitti (visibile solo nella zona a fuoco)
+    uDetailLayer: { value: 0 },  // 1 = this is the dense-point layer (visible only in the focus zone)
   },
   vertexColors: true,
   vertexShader: `
@@ -150,16 +150,16 @@ const dotMaterial = new THREE.ShaderMaterial({
     uniform float uTime;
     uniform float uMotion;
     uniform int uAnchorCount;
-    uniform vec4 uAnchor[MAX_ANCHORS];   // x, y, z, raggio della zona
-    uniform vec4 uPulse[MAX_ANCHORS];    // volume 0..1, colpo pesato per ritmicità, s dall'ultimo colpo, ritmicità
-    uniform vec4 uFrontAge[MAX_ANCHORS * 2]; // età (s) degli ultimi 8 fronti d'onda (2 vec4 per ancora)
-    uniform vec4 uFrontHit[MAX_ANCHORS * 2]; // e la loro forza
-    uniform vec3 uCam;                   // posizione del visitatore
-    uniform vec3 uCamVel;                // sua velocità (m/s, smussata)
+    uniform vec4 uAnchor[MAX_ANCHORS];   // x, y, z, radius of the zone
+    uniform vec4 uPulse[MAX_ANCHORS];    // volume 0..1, hit weighted by rhythm, s since the last hit, rhythm
+    uniform vec4 uFrontAge[MAX_ANCHORS * 2]; // age (s) of the last 8 wave fronts (2 vec4 per anchor)
+    uniform vec4 uFrontHit[MAX_ANCHORS * 2]; // and their strength
+    uniform vec3 uCam;                   // visitor's position
+    uniform vec3 uCamVel;                // their velocity (m/s, smoothed)
     #define BODY_TRAIL ${BODY_TRAIL}
-    uniform vec3 uBody[BODY_TRAIL];      // corpo del visitatore ora e poco fa: x, z, forza (la scia si richiude)
-    uniform vec2 uBodyY;                 // il corpo va dal ginocchio alla testa
-    uniform float uBodyR;                // raggio del corpo (più largo quando si attraversano i muri)
+    uniform vec3 uBody[BODY_TRAIL];      // visitor's body now and a moment ago: x, z, strength (the trail closes up)
+    uniform vec2 uBodyY;                 // the body goes from the knee to the head
+    uniform float uBodyR;                // body radius (wider when going through walls)
     varying vec3 vColor;
     varying float vDepth;
     varying float vShade;
@@ -179,20 +179,20 @@ const dotMaterial = new THREE.ShaderMaterial({
       return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
     }
 
-    // I pallini come molecole d'aria: un moto minimo continuo, il suono delle
-    // ancore che li spinge avanti e indietro, il visitatore che sposta l'aria.
+    // The dots as air molecules: a tiny constant motion, the sound of the
+    // anchors pushing them back and forth, the visitor moving the air.
     void main() {
       vec3 p = position;
       if (uMotion > 0.0) {
         float h = hash(position);
         vec3 ph = vec3(h, fract(h * 7.13), fract(h * 3.71)) * 6.2832;
         vec3 fr = 0.25 + vec3(fract(h * 1.7), fract(h * 5.3), fract(h * 9.1)) * 0.6;
-        // 1. Agitazione termica: pochi millimetri, lenta, diversa per ogni pallino.
+        // 1. Thermal agitation: a few millimetres, slow, different for each dot.
         vec3 jitter = sin(uTime * fr + ph) + 0.5 * sin(uTime * fr.yzx * 2.3 + ph.zxy);
         float agitation = 1.0;
         vec3 disp = vec3(0.0);
 
-        // 2. Il suono: onda longitudinale che parte da ogni ancora.
+        // 2. The sound: a longitudinal wave starting from each anchor.
         for (int i = 0; i < MAX_ANCHORS; i++) {
           if (i >= uAnchorCount) break;
           vec4 a = uAnchor[i];
@@ -202,17 +202,17 @@ const dotMaterial = new THREE.ShaderMaterial({
           float zone = 1.0 - smoothstep(a.w * 0.2, a.w, dist);
           if (zone <= 0.0) continue;
           vec3 dir = vec3(d2 / max(dist, 0.05), 0.0);
-          float lv = pu.x * pu.x * zone;              // volume (quadratico: i passaggi forti contano di più)
-          // Compressioni e rarefazioni che viaggiano verso fuori (lunghezza d'onda 1.4 m, 0.9 m/s).
+          float lv = pu.x * pu.x * zone;              // volume (squared: loud passages count more)
+          // Compressions and rarefactions travelling outwards (wavelength 1.4 m, 0.9 m/s).
           float phase = 6.2832 * (dist / 1.4 - uTime * 0.65) + h * 0.8;
           disp += dir * sin(phase) * lv * 0.03;
-          agitation += lv * 2.4;                       // la musica scalda l'aria: più agitazione
-          // Colpi: fronti di compressione (solo se la musica è ritmica: la forza è già pesata).
-          // Ogni fronte viaggia a 2.8 m/s e si spegne da solo: uno nuovo non cancella i precedenti.
+          agitation += lv * 2.4;                       // the music warms the air: more agitation
+          // Hits: compression fronts (only if the music is rhythmic: the strength is already weighted).
+          // Each front travels at 2.8 m/s and fades on its own: a new one does not erase the earlier ones.
           float frontSum = 0.0;
           for (int j = 0; j < 2; j++) {
             vec4 fa = uFrontAge[i * 2 + j];
-            vec4 fd = (dist - fa * 2.8) / 0.5;    // niente pow() su valori negativi: in GLSL dà NaN
+            vec4 fd = (dist - fa * 2.8) / 0.5;    // no pow() on negative values: in GLSL it gives NaN
             vec4 fronts = exp(-fd * fd) * exp(-fa * 1.4) * uFrontHit[i * 2 + j];
             frontSum += fronts.x + fronts.y + fronts.z + fronts.w;
           }
@@ -220,10 +220,10 @@ const dotMaterial = new THREE.ShaderMaterial({
         }
         disp += jitter * 0.0025 * agitation;
 
-        // 3. Il visitatore è un corpo: sposta l'aria e i pallini che incontra.
-        //    Dentro il corpo i pallini vengono spinti fino al suo bordo (attraversando un muro
-        //    si apre un buco); vicino si scostano appena. Le posizioni di poco fa fanno da scia
-        //    che si richiude. Si prende la spinta più forte, non la somma.
+        // 3. The visitor is a body: it moves the air and the dots it meets.
+        //    Inside the body the dots are pushed out to its edge (going through a wall
+        //    opens a hole); nearby they barely move aside. The positions from a moment ago make a trail
+        //    that closes up. The strongest push is taken, not the sum.
         float below = uBodyY.x - position.y;
         float above = position.y - uBodyY.y;
         float vy = 1.0 - smoothstep(0.0, 0.3, max(below, above));
@@ -236,21 +236,21 @@ const dotMaterial = new THREE.ShaderMaterial({
             vec2 d = position.xz - b.xy;
             float r = length(d);
             vec2 dir2 = r > 0.001 ? d / r : normalize(vec2(h - 0.5, fract(h * 3.3) - 0.5) + 0.001);
-            float hard = max(0.0, uBodyR + 0.04 - r);                        // fuori dal corpo
+            float hard = max(0.0, uBodyR + 0.04 - r);                        // out of the body
             float soft = (1.0 - smoothstep(uBodyR, uBodyR + 0.6, r)) * (0.02 + 0.015 * min(speed, 4.0));
             vec2 pk = dir2 * (hard + soft) * b.z;
             if (dot(pk, pk) > dot(push, push)) push = pk;
           }
           disp.xz += push * vy;
         }
-        // L'aria trascinata nella direzione in cui cammini.
+        // The air dragged in the direction you walk.
         vec3 toP = position - uCam;
         float near = 1.0 - smoothstep(0.25, 1.8, length(toP));
         disp += uCamVel * near * 0.008;
         p += disp * uMotion;
       }
       vec4 mv = modelViewMatrix * vec4(p, 1.0);
-      // messa a fuoco (focus.js): sulla posizione già spostata dall'aria
+      // focus (focus.js): on the position already moved by the air
       vec3 wp = (modelMatrix * vec4(p, 1.0)).xyz;
       float sd = length(max(abs(wp - uFocusC) - uFocusH, 0.0)) - uFocusR;
       float inside = 1.0 - smoothstep(0.0, uFocusSoft, sd);
@@ -263,7 +263,7 @@ const dotMaterial = new THREE.ShaderMaterial({
       vDepth = -mv.z;
       float size = clamp(uSize / -mv.z, uMinSize, uMaxSize);
       gl_PointSize = uDetailLayer > 0.5
-        ? min(size * vFocus, uSizeCap)                                // punti fitti: crescono solo dentro la zona
+        ? min(size * vFocus, uSizeCap)                                // dense points: they grow only inside the zone
         : min(size * mix(1.0, uFocusBoost, vFocus), uSizeCap);
       gl_Position = projectionMatrix * mv;
     }`,
@@ -285,31 +285,31 @@ const dotMaterial = new THREE.ShaderMaterial({
       vec3 col = pow(vColor, vec3(0.8));
       col = (col - 0.5) * uContrast + 0.5;
       col *= vShade;
-      // a fuoco: i colori veri della texture, con appena un po' di ombreggiatura per la forma
+      // in focus: the real colours of the texture, with just a little shading for the shape
       vec3 real = vColor * mix(1.0, vShade, 0.3);
       col = mix(col, real, vFocus);
       float fog = smoothstep(uFogNear, uFogFar, vDepth) * uFogAmt * (1.0 - vFocus);
       col = mix(col, uBg, fog);
-      col = mix(col, uBg, vOut * uFocusDim);   // il resto della scena si attenua un po'
+      col = mix(col, uBg, vOut * uFocusDim);   // the rest of the scene dims a little
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }`,
 });
 
-// Ricalcola la grandezza dei pallini (dopo ogni modello, ogni Z / X e ogni ridimensionamento)
+// Recomputes the dot size (after each model, each Z / X and each resize)
 function updateDotSize() {
-  const hPx = renderer.domElement.height;                                  // pixel reali
+  const hPx = renderer.domElement.height;                                  // real pixels
   const focalPx = hPx / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-  const worldDiameter = dotScale * pointSpacing;                            // metri
+  const worldDiameter = dotScale * pointSpacing;                            // metres
   const u = dotMaterial.uniforms;
-  u.uSize.value = worldDiameter * focalPx;                                  // px a 1 metro di distanza
+  u.uSize.value = worldDiameter * focalPx;                                  // px at 1 metre away
   const minPx = DOT_MIN_PX * PR;
   u.uMinSize.value = minPx;
   u.uMaxSize.value = Math.max(minPx, Math.min(u.uSize.value / DOT_NEAR, hPx * DOT_MAX_VIEW, gpuMaxPoint));
   u.uSizeCap.value = Math.min(gpuMaxPoint, Math.max(u.uMaxSize.value, hPx * DOT_MAX_VIEW * FOCUS.BOOST));
 }
 
-// Gli aloni luminosi sulle ancore sono stati tolti: la funzione resta vuota
-// perché loadScene la chiama ancora (così si unisce senza conflitti con il branch audio).
+// The glowing halos on the anchors were removed: the function stays empty
+// because loadScene still calls it (so it merges with the audio branch without conflicts).
 function disposeAnchorMarkers() {}
 
 function disposeCloud() {
@@ -319,7 +319,7 @@ function disposeCloud() {
   currentCloudPoints = null;
 }
 
-// Le ancore non si disegnano nello spazio 3D: si vedono solo sulla minimappa.
+// The anchors are not drawn in the 3D space: they only show on the minimap.
 
 function addCloud(geometry) {
   disposeCloud();
@@ -347,7 +347,7 @@ function disposeGltfScene(root) {
 }
 
 // =====================================================================
-//  CARICAMENTO DEL MODELLO E TRASFORMAZIONE IN PUNTI
+//  LOADING THE MODEL AND TURNING IT INTO POINTS
 // =====================================================================
 const debug = document.getElementById('debug');
 const nextFrame = () => new Promise(r => setTimeout(r, 0));
@@ -368,7 +368,7 @@ function readTexture(tex, cache) {
   return decoded;
 }
 
-// numeri pseudo-casuali ripetibili (mulberry32): a parità di seme danno sempre la stessa sequenza
+// repeatable pseudo-random numbers (mulberry32): the same seed always gives the same sequence
 function seededRandom(seed) {
   let a = seed >>> 0;
   return () => {
@@ -401,13 +401,13 @@ async function meshToPoints(root, onProgress, isCancelled) {
     if (!o.isMesh || !o.geometry.attributes.position) return;
     const matName = Array.isArray(o.material) ? '' : (o.material?.name || '');
     if (SKIP_NAMES.test(o.name) || SKIP_NAMES.test(matName)) return;
-    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // molte scansioni non hanno le normali
+    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // many scans have no normals
     meshes.push(o);
   });
   if (!meshes.length) throw new Error('no mesh in the file');
   const areas = meshes.map(meshArea);
   const totalArea = areas.reduce((s, x) => s + x, 0);
-  // numero di punti calcolato dalla superficie del modello, tra MIN_POINTS e MAX_POINTS
+  // number of points worked out from the surface of the model, between MIN_POINTS and MAX_POINTS
   const TOTAL = totalArea > 1e-6
     ? Math.round(Math.min(MAX_POINTS, Math.max(MIN_POINTS, totalArea * POINTS_PER_M2)))
     : MIN_POINTS;
@@ -433,7 +433,7 @@ async function meshToPoints(root, onProgress, isCancelled) {
     const tex = readTexture(mat?.map, texCache);
     const baseColor = mat?.color || new THREE.Color(0.7, 0.7, 0.7);
     const hasVertexColor = !!mesh.geometry.attributes.color;
-    // generatore con seme fisso: stesso modello → stessi punti → stessa analisi e stesse ancore
+    // generator with a fixed seed: same model → same points → same analysis and same anchors
     const sampler = new MeshSurfaceSampler(mesh).setRandomGenerator(seededRandom(i + 1)).build();
     for (let j = 0; j < count; j++) {
       sampler.sample(p, nrm, c, uv);
@@ -449,7 +449,7 @@ async function meshToPoints(root, onProgress, isCancelled) {
         col[k * 3] = tex.data[o] / 255;
         col[k * 3 + 1] = tex.data[o + 1] / 255;
         col[k * 3 + 2] = tex.data[o + 2] / 255;
-      } else if (hasVertexColor) {            // scansioni con colori sui vertici invece delle texture
+      } else if (hasVertexColor) {            // scans with vertex colours instead of textures
         col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
       } else {
         col[k * 3] = baseColor.r; col[k * 3 + 1] = baseColor.g; col[k * 3 + 2] = baseColor.b;
@@ -473,7 +473,7 @@ async function meshToPoints(root, onProgress, isCancelled) {
   };
 }
 
-// Stanza di prova, se non c'è nessun modello
+// Test room, if there is no model
 function makeDemoCloud() {
   const N = 200000, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), nor = new Float32Array(N * 3);
   const rnd = (a, b) => a + Math.random() * (b - a);
@@ -522,7 +522,7 @@ async function loadScene(source = currentSource) {
 
   let cloud;
   let usedDemo = false;
-  let gltfRoot = null;              // la mesh resta in memoria fino al riconoscimento degli oggetti
+  let gltfRoot = null;              // the mesh stays in memory until object recognition
   try {
     if (!source.isBlob) {
       setStatus(`Checking ${source.name}...`);
@@ -559,13 +559,13 @@ async function loadScene(source = currentSource) {
   if (isCancelled()) { disposeGltfScene(gltfRoot); return; }
   world = analyzeCloud(cloud, { eyeHeight: EYE_HEIGHT });
 
-  // distanza media tra i punti (in metri, dopo l'eventuale cambio di scala dell'analisi)
+  // average distance between points (in metres, after any rescaling by the analysis)
   pointSpacing = cloud.area > 0 && cloud.count > 0
     ? Math.sqrt(cloud.area / cloud.count) * world.scale
     : 0.02;
   updateDotSize();
 
-  // COSA sono gli oggetti: la rete dà un nome a quelli che riconosce e le ancore si scelgono di nuovo
+  // WHAT the objects are: the network names those it recognises and the anchors are chosen again
   if (gltfRoot && DETECT_OBJECTS) {
     try {
       const { detectObjects } = await import('./detect.js');
@@ -588,7 +588,7 @@ async function loadScene(source = currentSource) {
       console.warn('Object recognition not available, using the geometry only:', err);
     }
   }
-  // la mesh resta in memoria (solo lato CPU) per i punti fitti della messa a fuoco
+  // the mesh stays in memory (CPU side only) for the dense points of the focus
   if (gltfRoot && !isCancelled()) detailSampler = createDetailSampler(gltfRoot, { scale: world.scale, skip: SKIP_NAMES });
   disposeGltfScene(gltfRoot);
   gltfRoot = null;
@@ -601,7 +601,7 @@ async function loadScene(source = currentSource) {
   addCloud(g);
   focus = createFocus(world, cloud);
 
-  // adatta nebbia, partenza e mappa a questo modello
+  // fit fog, start and map to this model
   const dg = world.diag;
   dotMaterial.uniforms.uFogNear.value = Math.max(3, dg * 0.15);
   dotMaterial.uniforms.uFogFar.value = Math.max(14, dg * 0.8);
@@ -623,7 +623,7 @@ async function loadScene(source = currentSource) {
   ui.setReady(readySummary);
   if (MODEL_CREDIT) document.getElementById('credit').textContent = MODEL_CREDIT;
 
-  // La musica la genera startPlace() subito dopo il caricamento, col ricordo scritto fino a quel momento.
+  // The music is generated when entering the place (enterWorld), with the memory written up to then.
   ui.markDirty();
 
   console.log('Analysis:', {
@@ -640,7 +640,7 @@ async function loadScene(source = currentSource) {
 }
 
 // =====================================================================
-//  MAPPA (disegnata dai colori del modello, vista dall'alto)
+//  MAP (drawn from the model's colours, seen from above)
 // =====================================================================
 const minimap = document.getElementById('minimap');
 const mctx = minimap.getContext('2d');
@@ -659,7 +659,7 @@ function buildMinimap() {
   cv.width = grid.nx; cv.height = grid.nz;
   const cx = cv.getContext('2d');
   const img = cx.createImageData(grid.nx, grid.nz);
-  // gli oggetti che ospitano una sorgente sonora si colorano di caldo sulla mappa
+  // objects that hold a sound source are coloured warm on the map
   const soundObjects = new Set((world.anchors || []).filter(a => a.object).map(a => a.object.id));
   for (let k = 0; k < grid.nx * grid.nz; k++) {
     let r = 0, g = 0, b = 0, a = 0;
@@ -689,7 +689,7 @@ function drawMinimap() {
   mctx.clearRect(0, 0, MM_W, MM_H);
   mctx.imageSmoothingEnabled = false;
   mctx.drawImage(mapImg, 0, 0, MM_W, MM_H);
-  // ancore automatiche sulla minimappa con alone proporzionale al peso w
+  // automatic anchors on the minimap with a halo in proportion to the weight w
   const weights = getAnchorWeights();
   const wMap = new Map(weights.map(x => [x.id, x.w]));
   mctx.font = '9px monospace';
@@ -726,7 +726,7 @@ function drawMinimap() {
 }
 
 // =====================================================================
-//  CONTROLLI
+//  CONTROLS
 // =====================================================================
 const controls = new PointerLockControls(camera, document.body);
 const keys = {};
@@ -735,15 +735,15 @@ const clearKeys = () => { for (const k of Object.keys(keys)) keys[k] = false; };
 const ui = initUI({
   initialModel: INITIAL_MODEL,
   onSelectModel(source) {
-    // niente download adesso: il nuovo modello si carica quando si preme il pulsante
+    // no download now: the new model is loaded when the button is pressed
     currentSource = source;
     needsLoad = true;
     ui.setIdle();
   },
   async onEnter() {
-    if (needsLoad) { await startPlace(); return; }       // prima pressione: scarica e prepara
+    if (needsLoad) { await startPlace(); return; }       // first press: download and prepare
     if (!modelLoaded || !world) return;
-    await enterWorld();                                  // seconda: entra (serve un gesto dell'utente per il PointerLock)
+    await enterWorld();                                  // second: enter (the PointerLock needs a user gesture)
   },
   onAccessCode(code) {
     setAccessCode(code);
@@ -751,17 +751,17 @@ const ui = initUI({
   },
 });
 
-// Scarica e analizza il modello. La musica parte poi al click su "Enter the place" (in enterWorld),
-// così l'utente può scrivere il ricordo mentre il modello carica senza causare una doppia generazione.
+// Downloads and analyses the model. The music then starts on the "Enter the place" click (in enterWorld),
+// so the user can write the memory while the model loads without causing a double generation.
 async function startPlace() {
-  const mine = loadGeneration + 1;                       // loadScene() ne è la prossima generazione
+  const mine = loadGeneration + 1;                       // loadScene() is the next generation
   await loadScene(currentSource);
-  if (!modelLoaded || loadGeneration !== mine) return;   // annullato da un altro caricamento
+  if (!modelLoaded || loadGeneration !== mine) return;   // cancelled by another load
   needsLoad = false;
 }
 
-// Entra nello spazio. Se la musica c'è già e il ricordo non è cambiato (ad esempio si torna dal menu
-// con Esc) riprende subito dal punto in cui si era fermata; altrimenti la rigenera.
+// Enters the space. If the music is already there and the memory has not changed (for example coming back from the menu
+// with Esc) it resumes at once from where it stopped; otherwise it is regenerated.
 async function enterWorld() {
   controls.lock();
   const regenerate = ui.isDirty() || !hasSession();
@@ -773,13 +773,13 @@ async function enterWorld() {
   if (regenerate) await generateMusic();
 }
 
-// Stato del server audio nel pannello (riprova finché non risponde)
+// Audio server status in the panel (retries until it answers)
 let serverTimer = null;
 async function refreshServerStatus() {
   const health = await checkServer();
   ui.setServerStatus(health, serverLabel);
   clearTimeout(serverTimer);
-  // Riprova finché il server non è pronto (non se aspetta solo il codice).
+  // Retry until the server is ready (not if it is only waiting for the code).
   if (!health.ok && !(health.needsCode && !health.codeOk)) serverTimer = setTimeout(refreshServerStatus, 5000);
 }
 refreshServerStatus();
@@ -787,7 +787,7 @@ refreshServerStatus();
 controls.addEventListener('lock', () => ui.setVisible(false));
 controls.addEventListener('unlock', () => {
   clearKeys();
-  pauseAudio();                                          // fade-out e stop: la musica non continua dietro al menu
+  pauseAudio();                                          // fade-out and stop: the music does not go on behind the menu
   ui.setVisible(true);
   if (modelLoaded && !needsLoad) ui.setReady(readySummary, 'Back to the place');
 });
@@ -797,7 +797,7 @@ addEventListener('keydown', e => {
   if (isTypingInInput(e)) return;
   if (controls.isLocked && e.code === 'Space') e.preventDefault();
   keys[e.code] = true;
-  if (!DEV_KEYS && !USER_KEYS.has(e.code)) return;   // solo i tasti essenziali (vedi DEV_KEYS)
+  if (!DEV_KEYS && !USER_KEYS.has(e.code)) return;   // only the essential keys (see DEV_KEYS)
   if (e.code === 'KeyP') {
     const p = camera.position;
     const m = mood;
@@ -837,7 +837,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => (keys[e.code] = false));
 
-// Muove la camera ma non attraverso muri e mobili; se sei incastrato puoi sempre uscire
+// Moves the camera but not through walls and furniture; if you are stuck you can always get out
 function move(forward, right) {
   const old = camera.position.clone();
   if (forward) controls.moveForward(forward);
@@ -847,15 +847,15 @@ function move(forward, right) {
   const wasFree = canStand(world.grid, old.x, old.z);
   if (!wasFree) return;
   if (canStand(world.grid, nx, nz)) return;
-  if (canStand(world.grid, nx, old.z)) { camera.position.z = old.z; return; }   // scivola lungo il muro
+  if (canStand(world.grid, nx, old.z)) { camera.position.z = old.z; return; }   // slide along the wall
   if (canStand(world.grid, old.x, nz)) { camera.position.x = old.x; return; }
   camera.position.x = old.x; camera.position.z = old.z;
 }
 
 // =====================================================================
-//  MUSICA DAL SERVER (Stable Audio 3 + Qwen2.5-VL, vedi server/)
-//  Il client manda: ricordo dell'utente, feature dello spazio, ancore e
-//  le viste 3D renderizzate; il server risponde con una radio per ancora.
+//  MUSIC FROM THE SERVER (Stable Audio 3 + Qwen2.5-VL, see server/)
+//  The client sends: the user's memory, the features of the space, the anchors and
+//  one rendered overview; the server answers with one radio per anchor.
 // =====================================================================
 const audioHud = document.getElementById('audio-hud');
 function setAudioHud(text) {
@@ -912,7 +912,7 @@ async function generateMusic() {
   }
 }
 
-let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };   // per il debug (tasto P)
+let mood = { bright: 0.5, sat: 0.3, warm: 0.5, open: 0.5, detail: 0.35 };   // for debugging (P key)
 let moodTimer = 0;
 const camForward = new THREE.Vector3();
 const camUp = new THREE.Vector3();
@@ -934,22 +934,22 @@ function updateMusic(dt) {
   });
 }
 
-// Il corpo del visitatore: la posizione attuale più una scia di quelle di poco fa,
-// che perde forza col tempo (il buco nel muro si richiude in circa un secondo).
-const bodyTrail = [];                 // { x, z, age }, la più recente per prima
+// The visitor's body: the current position plus a trail of those from a moment ago,
+// which loses strength over time (the hole in the wall closes in about a second).
+const bodyTrail = [];                 // { x, z, age }, the most recent first
 let bodyClock = 0;
 function updateBody(dt, u) {
   const p = camera.position;
   for (const t of bodyTrail) t.age += dt;
   bodyClock += dt;
   const last = bodyTrail[0];
-  if (last && Math.hypot(last.x - p.x, last.z - p.z) > 5) bodyTrail.length = 0;   // salto: nuova scena
+  if (last && Math.hypot(last.x - p.x, last.z - p.z) > 5) bodyTrail.length = 0;   // jump: new scene
   if (bodyClock >= 0.075 || !bodyTrail.length) {
     bodyClock = 0;
     bodyTrail.unshift({ x: p.x, z: p.z, age: 0 });
     if (bodyTrail.length > BODY_TRAIL - 1) bodyTrail.length = BODY_TRAIL - 1;
   }
-  u.uBody.value[0].set(p.x, p.z, 1);                    // dove sei adesso
+  u.uBody.value[0].set(p.x, p.z, 1);                    // where you are now
   for (let k = 1; k < BODY_TRAIL; k++) {
     const t = bodyTrail[k - 1];
     if (t) u.uBody.value[k].set(t.x, t.z, Math.exp(-t.age / 0.3));
@@ -958,16 +958,16 @@ function updateBody(dt, u) {
   const ghost = !collisions || flyMode;
   const floor = world?.floorY ?? (eyeY - EYE_HEIGHT);
   const dy = p.y - eyeY;
-  u.uBodyY.value.set(floor + 0.3 + dy, eyeY + 0.15 + dy);  // segue la quota in volo; a terra il pavimento resta intatto
+  u.uBodyY.value.set(floor + 0.3 + dy, eyeY + 0.15 + dy);  // follows the height when flying; on the ground the floor stays intact
   const targetR = ghost ? BODY_R_GHOST : BODY_R_WALKING;
   u.uBodyR.value += (targetR - u.uBodyR.value) * (1 - Math.exp(-dt / 0.25));
 }
 
-// I pallini come aria: le ancore li muovono col suono, il visitatore camminando.
+// The dots as air: the anchors move them with sound, the visitor by walking.
 const prevCam = new THREE.Vector3();
 const camVel = new THREE.Vector3();
 const camVelRaw = new THREE.Vector3();
-const smoothPulse = [];                 // volume smussato per ancora: niente scatti
+const smoothPulse = [];                 // smoothed volume per anchor: no jumps
 function updateDotPulse(dt) {
   const u = dotMaterial.uniforms;
   u.uTime.value = elapsed;
@@ -976,7 +976,7 @@ function updateDotPulse(dt) {
 
   if (dt > 0) {
     camVelRaw.subVectors(camera.position, prevCam).divideScalar(dt);
-    if (camVelRaw.lengthSq() > 100) camVelRaw.set(0, 0, 0);   // salti (nuova scena) non sono vento
+    if (camVelRaw.lengthSq() > 100) camVelRaw.set(0, 0, 0);   // jumps (new scene) are not wind
     camVel.lerp(camVelRaw, 1 - Math.exp(-dt / 0.35));
   }
   prevCam.copy(camera.position);
@@ -992,12 +992,12 @@ function updateDotPulse(dt) {
     const a = pulse[i];
     const prev = Number.isFinite(smoothPulse[i]) ? smoothPulse[i] : 0;
     smoothPulse[i] = prev + ((Number.isFinite(a.level) ? a.level : 0) - prev) * k;
-    // Energia della musica (dal prompt): ambient = onda lieve e quasi nessun colpo.
+    // Energy of the music (from the prompt): ambient = gentle wave and almost no hits.
     const e = a.energy ?? 0.7;
     u.uAnchor.value[i].set(a.pos[0], a.pos[1], a.pos[2], a.radius);
     const hit = Number.isFinite(a.hit) ? a.hit : 0;
     const rhythm = Number.isFinite(a.rhythm) ? a.rhythm : 0;
-    // Un solo NaN qui sposterebbe all'infinito tutti i pallini della zona: valori sempre finiti.
+    // A single NaN here would send every dot of the zone to infinity: values always finite.
     u.uPulse.value[i].set(smoothPulse[i] * (0.4 + 0.6 * e), hit * e * e, Math.min(a.age, 99) || 0, rhythm);
     const fr = a.fronts || [];
     const fin = (v, d) => (Number.isFinite(v) ? v : d);
@@ -1011,14 +1011,14 @@ function updateDotPulse(dt) {
 }
 
 // =====================================================================
-//  MESSA A FUOCO: segue lo sguardo e aggiorna lo shader
+//  FOCUS: follows the gaze and updates the shader
 // =====================================================================
-const DETAIL_DOT_SCALE = 1.7;      // i punti fitti si toccano quasi: la superficie sembra continua
-const DETAIL_BASE_SIZE = 0.15;     // quando ci sono i punti fitti, i pallini normali nella zona si rimpiccioliscono così
-const DETAIL_FADE = 0.4;           // secondi per il passaggio ai punti fitti
+const DETAIL_DOT_SCALE = 1.7;      // the dense points almost touch: the surface looks continuous
+const DETAIL_BASE_SIZE = 0.15;     // when the dense points are there, the normal dots in the zone shrink to this
+const DETAIL_FADE = 0.4;           // seconds for the switch to the dense points
 const detailMaterial = dotMaterial.clone();
-// clone() copia i valori: i parametri del movimento come aria devono invece essere gli
-// stessi oggetti, così anche i punti fitti della messa a fuoco si muovono con gli altri.
+// clone() copies the values: the air-motion parameters must instead be the
+// same objects, so the dense focus points move with the others too.
 for (const name of ['uTime', 'uMotion', 'uAnchorCount', 'uAnchor', 'uPulse', 'uFrontAge', 'uFrontHit',
   'uBody', 'uBodyY', 'uBodyR', 'uCam', 'uCamVel']) {
   detailMaterial.uniforms[name] = dotMaterial.uniforms[name];
@@ -1067,7 +1067,7 @@ function updateFocus(dt) {
     u.uFocusR.value = region.r;
   }
 
-  // punti fitti: si preparano quando lo sguardo si ferma, si buttano quando la zona cambia
+  // dense points: prepared when the gaze stops, thrown away when the zone changes
   if (detailSampler && region && engaged) {
     const moved = detailJob && Math.hypot(region.c[0] - detailJob.c[0], region.c[1] - detailJob.c[1], region.c[2] - detailJob.c[2]);
     if (!detailJob || detailJob.key !== region.key || (region.key === 'spot' && moved > 0.25 && detailJob.ready)) {
@@ -1100,7 +1100,7 @@ function updateFocus(dt) {
 //  LOOP
 // =====================================================================
 const clock = new THREE.Clock();
-let elapsed = 0;                      // secondi dall'avvio: fa oscillare i pallini (uTime)
+let elapsed = 0;                      // seconds since start: makes the dots sway (uTime)
 const flyFwd = new THREE.Vector3();
 const flyRight = new THREE.Vector3();
 const flyMove = new THREE.Vector3();
@@ -1138,9 +1138,9 @@ function animate() {
   renderer.render(scene, camera);
 }
 animate();
-// Il modello NON si carica qui: parte quando l'utente preme "Load the place" (vedi startPlace).
+// The model is NOT loaded here: it starts when the user presses "Load the place" (see startPlace).
 
-window.remembering = { audio: getAudioDebug, pulse: getMusicPulse };   // debug da console
+window.remembering = { audio: getAudioDebug, pulse: getMusicPulse };   // console debugging
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

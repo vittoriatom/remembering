@@ -1,7 +1,7 @@
 // =====================================================================
-//  VISTA DELLO SPAZIO PER IL SERVER (immagine -> musica)
-//  Rende la nuvola di punti fuori schermo dal punto di partenza e la manda
-//  al server, dove Qwen2.5-VL la "legge" insieme al ricordo dell'utente.
+//  VIEW OF THE SPACE FOR THE SERVER (image -> music)
+//  Renders the point cloud off screen from the starting point and sends it
+//  to the server, where Qwen2.5-VL "reads" it together with the user's memory.
 // =====================================================================
 import * as THREE from 'three';
 
@@ -20,7 +20,7 @@ function renderToCanvas(renderer, scene, target, cam, ctx2d, dx, dy) {
   renderer.render(scene, cam);
   const px = new Uint8Array(w * h * 4);
   renderer.readRenderTargetPixels(target, 0, 0, w, h, px);
-  // WebGL legge dal basso: capovolgi le righe
+  // WebGL reads from the bottom: flip the rows
   const img = ctx2d.createImageData(w, h);
   const row = w * 4;
   for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
@@ -28,7 +28,8 @@ function renderToCanvas(renderer, scene, target, cam, ctx2d, dx, dy) {
 }
 
 /**
- * @returns {{ global: string, anchors: Record<string, string> }} immagine JPEG come data URL
+ * @returns {{ global: string, anchors: Record<string, string> }} the overview as
+ *   JPEG (data URL); anchors stays empty (the server no longer uses the anchor views)
  */
 export function captureViews({ renderer, scene, material, world, eyeY, hide = [] }) {
   const u = material.uniforms;
@@ -41,7 +42,7 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
   const prevTarget = renderer.getRenderTarget();
   const screenH = renderer.domElement.height || 1;
   const setDotScale = h => {
-    const k = (h / screenH) * 1.25;      // pallini proporzionati alla risoluzione della vista
+    const k = (h / screenH) * 1.25;      // dots in proportion to the resolution of the view
     u.uSize.value = saved.size * k;
     u.uMinSize.value = Math.max(1, saved.min * k);
     u.uMaxSize.value = Math.max(3, saved.max * k);
@@ -51,12 +52,12 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
   const globalRT = new THREE.WebGLRenderTarget(GLOBAL_W, GLOBAL_H);
   try {
     hide.forEach(o => { o.visible = false; });
-    if (u.uMotion) u.uMotion.value = 0;           // pallini fermi nelle foto per il server
-    if (u.uFocusAmt) u.uFocusAmt.value = 0;       // e nessuna messa a fuoco: tutta la scena uguale
-    u.uFogAmt.value = Math.min(saved.fog, 0.5);   // meno nebbia: il modello deve vedere i colori
+    if (u.uMotion) u.uMotion.value = 0;           // dots still in the pictures for the server
+    if (u.uFocusAmt) u.uFocusAmt.value = 0;       // and no focus: the whole scene the same
+    u.uFogAmt.value = Math.min(saved.fog, 0.5);   // less fog: the model must see the colours
 
-    // Vista d'insieme: dal punto di partenza, nella direzione della vista più lunga
-    // (il server usa solo questa vista; evitare le 4×N viste delle ancore risparmia secondi di GPU/upload).
+    // Overview: from the starting point, towards the longest view
+    // (the server uses only this view; skipping the 4×N anchor views saves seconds of GPU and upload).
     const cv = document.createElement('canvas');
     cv.width = GLOBAL_W; cv.height = GLOBAL_H;
     const g = cv.getContext('2d');

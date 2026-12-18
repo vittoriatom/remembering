@@ -6,7 +6,7 @@ Thin wrapper around the pre-trained Stability AI pipeline vendored in
 generate clip after clip without paying the load time every time.
 
 MLX arrays are bound to the thread that created them: every method here must be
-called from the same worker thread (see ``sessions.Worker``).
+called from the same worker thread (see ``sessions.SessionManager``).
 """
 from __future__ import annotations
 

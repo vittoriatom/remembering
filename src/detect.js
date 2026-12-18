@@ -1,25 +1,25 @@
 // =====================================================================
-//  RICONOSCIMENTO DEGLI OGGETTI CON UNA RETE NEURALE (YOLO11n, ONNX)
-//  analyze.js trova DOVE sono gli oggetti (geometria). Qui si scopre COSA sono:
-//   1. si fotografa la mesh texturizzata da alcune telecamere virtuali,
-//      ognuna davanti a uno degli oggetti più rilevanti
-//   2. una rete addestrata su COCO (80 classi) trova i riquadri nelle immagini
-//   3. per ogni riquadro si legge la posizione 3D dei pixel (una seconda
-//      immagine che al posto del colore contiene le coordinate) e si vede
-//      su quale oggetto della griglia cade
-//   4. ogni oggetto prende l'etichetta più votata, se è abbastanza sicura
-//  Gira tutto nel browser (onnxruntime-web, WebAssembly): niente server.
-//  Se qualcosa va storto si torna alla sola geometria, senza errori a schermo.
-//  Modello: YOLO11n di Ultralytics (pesi COCO, licenza AGPL-3.0), esportato in ONNX
-//  e salvato in public/models/yolo11n.onnx (~11 MB, si scarica solo al caricamento di uno spazio).
+//  OBJECT RECOGNITION WITH A NEURAL NETWORK (YOLO11n, ONNX)
+//  analyze.js finds WHERE the objects are (geometry). Here we find out WHAT they are:
+//   1. the textured mesh is photographed from a few virtual cameras,
+//      each in front of one of the most relevant objects
+//   2. a network trained on COCO (80 classes) finds the boxes in the images
+//   3. for each box the 3D position of its pixels is read (a second
+//      image that holds coordinates instead of colours) to see
+//      which object of the grid it falls on
+//   4. each object takes the label with the most votes, if it is confident enough
+//  Everything runs in the browser (onnxruntime-web, WebAssembly): no server.
+//  If something goes wrong it falls back to the geometry alone, with no errors on screen.
+//  Model: YOLO11n by Ultralytics (COCO weights, AGPL-3.0 licence), exported to ONNX
+//  and saved in public/models/yolo11n.onnx (~11 MB, downloaded only when a place is loaded).
 // =====================================================================
 import * as THREE from 'three';
 
 const MODEL_URL = '/models/yolo11n.onnx';
-const INPUT = 640;             // la rete lavora su immagini 640×640
-const SCORE_MIN = 0.25;        // confidenza minima di un riquadro
-const LABEL_MIN = 0.35;        // voti minimi perché un oggetto prenda un'etichetta
-const IOU_MAX = 0.45;          // sovrapposizione oltre cui due riquadri sono lo stesso
+const INPUT = 640;             // the network works on 640×640 images
+const SCORE_MIN = 0.25;        // minimum confidence of a box
+const LABEL_MIN = 0.35;        // minimum votes for an object to take a label
+const IOU_MAX = 0.45;          // overlap above which two boxes are the same
 const FOV = 75;
 
 const COCO = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat',
@@ -32,7 +32,7 @@ const COCO = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'trai
   'remote', 'keyboard', 'cell phone', 'microwave', 'oven', 'toaster', 'sink', 'refrigerator', 'book',
   'clock', 'vase', 'scissors', 'teddy bear', 'hair drier', 'toothbrush'];
 
-// solo le classi che hanno senso in un interno, con il nome italiano
+// only the classes that make sense indoors, with their Italian name
 export const INDOOR_LABELS = {
   'chair': 'chair', 'couch': 'sofa', 'bed': 'bed', 'dining table': 'table', 'bench': 'bench',
   'toilet': 'toilet', 'sink': 'sink', 'tv': 'television', 'laptop': 'laptop', 'keyboard': 'keyboard',
@@ -53,12 +53,12 @@ async function getSession() {
       const session = await ort.InferenceSession.create(MODEL_URL, { executionProviders: ['wasm'] });
       return { ort, session };
     })();
-    sessionPromise.catch(() => { sessionPromise = null; });   // al prossimo modello riprova
+    sessionPromise.catch(() => { sessionPromise = null; });   // try again with the next model
   }
   return sessionPromise;
 }
 
-// La mesh si disegna "senza luci": nelle scansioni la luce è già nella texture
+// The mesh is drawn "unlit": in scans the light is already in the texture
 function makeUnlit(root, skipNames) {
   const made = [];
   root.traverse(o => {
@@ -77,7 +77,7 @@ function makeUnlit(root, skipNames) {
   return made;
 }
 
-// Materiale che scrive nei pixel la posizione 3D (x, y, z) del punto visto
+// Material that writes the 3D position (x, y, z) of the visible point into the pixels
 const positionMaterial = () => new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
   vertexShader: `
@@ -92,9 +92,9 @@ const positionMaterial = () => new THREE.ShaderMaterial({
     void main() { gl_FragColor = vec4(vWorld, 1.0); }`,
 });
 
-// Da dove guardare un oggetto: da qualche metro di distanza, come lo vedrebbe chi entra.
-// Prova 16 direzioni attorno all'oggetto e sceglie quella da cui si può arretrare di più
-// restando sul pavimento (a parità, quella verso la cella libera già trovata da analyze.js).
+// Where to look at an object from: a few metres away, as someone walking in would see it.
+// Tries 16 directions around the object and picks the one where you can step back the most
+// while staying on the floor (on a tie, the one towards the free cell already found by analyze.js).
 function viewpointFor(o, world, canStand) {
   const { grid } = world;
   const ax = grid.x0 + ((o.access % grid.nx) + 0.5) * grid.cell;
@@ -106,7 +106,7 @@ function viewpointFor(o, world, canStand) {
   for (let k = 0; k < 16; k++) {
     const ang = accessAng + k / 16 * Math.PI * 2;
     const dx = Math.cos(ang), dz = Math.sin(ang);
-    // si parte dal bordo dell'oggetto e si arretra finché si sta in piedi
+    // start from the edge of the object and step back while you can still stand
     let first = -1, last = -1;
     for (let d = half * 0.5; d <= want; d += 0.1) {
       const ok = canStand(grid, o.x + dx * d, o.z + dz * d, 0.15);
@@ -114,18 +114,18 @@ function viewpointFor(o, world, canStand) {
       if (ok) last = d; else if (first >= 0) break;
     }
     if (last < 0) continue;
-    const score = last - Math.min(k, 16 - k) * 0.02;    // leggera preferenza per il lato "di accesso"
+    const score = last - Math.min(k, 16 - k) * 0.02;    // slight preference for the "access" side
     if (!best || score > best.score) best = { score, d: last, dx, dz };
   }
   if (!best) best = { d: Math.hypot(ax - o.x, az - o.z), dx: Math.cos(accessAng), dz: Math.sin(accessAng) };
   const pos = new THREE.Vector3(o.x + best.dx * best.d, world.eye, o.z + best.dz * best.d);
-  // si guarda la parte alta dell'oggetto, senza piegare troppo lo sguardo verso il basso (max ~30°)
+  // look at the top of the object, without tilting the gaze down too much (max ~30°)
   let ty = world.floorY + Math.min(1.2, Math.max(0.3, o.height * 0.6));
   ty = Math.max(ty, world.eye - best.d * Math.tan(30 * Math.PI / 180));
   return { pos, target: new THREE.Vector3(o.x, ty, o.z) };
 }
 
-// Uscita di YOLO: [1, 84, 8400] = 4 coordinate del riquadro + 80 punteggi per 8400 proposte
+// YOLO output: [1, 84, 8400] = 4 box coordinates + 80 scores for 8400 proposals
 function decode(out) {
   const n = out.length / 84;
   const boxes = [];
@@ -154,23 +154,23 @@ function iou(a, b) {
   return inter / ((a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - inter + 1e-6);
 }
 
-// Su quale oggetto della griglia cade un riquadro? Vota una griglia 5×5 di pixel al suo interno
+// Which object of the grid does a box fall on? A 5×5 grid of pixels inside it votes
 function objectUnderBox(box, posPx, world) {
   const { grid, objects } = world;
   const votes = new Map();
   let hits = 0;
   const S = 5;
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    // parte centrale del riquadro (dal 20% all'80%), dove c'è l'oggetto e non lo sfondo
+    // central part of the box (from 20% to 80%), where the object is and not the background
     const px = Math.round(box.x1 + (box.x2 - box.x1) * (0.2 + 0.6 * i / (S - 1)));
     const py = Math.round(box.y1 + (box.y2 - box.y1) * (0.2 + 0.6 * j / (S - 1)));
     if (px < 0 || py < 0 || px >= INPUT || py >= INPUT) continue;
-    const o4 = ((INPUT - 1 - py) * INPUT + px) * 4;       // le righe lette dalla GPU sono capovolte
-    if (posPx[o4 + 3] < 0.5) continue;                     // nessuna superficie in quel pixel
+    const o4 = ((INPUT - 1 - py) * INPUT + px) * 4;       // the rows read from the GPU are upside down
+    if (posPx[o4 + 3] < 0.5) continue;                     // no surface in that pixel
     hits++;
     const x = posPx[o4], y = posPx[o4 + 1], z = posPx[o4 + 2];
     const ix = Math.floor((x - grid.x0) / grid.cell), iz = Math.floor((z - grid.z0) / grid.cell);
-    // la cella colpita o, se è un bordo, la più vicina tra le 8 attorno
+    // the cell hit or, if it is an edge, the nearest of the 8 around it
     let id = -1;
     for (let r = 0; r <= 1 && id < 0; r++) {
       for (let dz = -r; dz <= r && id < 0; dz++) for (let dx = -r; dx <= r && id < 0; dx++) {
@@ -182,12 +182,12 @@ function objectUnderBox(box, posPx, world) {
     }
     if (id < 0) continue;
     const o = objects[id];
-    if (y > o.top + 0.4) continue;                         // un punto molto più in alto non è suo
+    if (y > o.top + 0.4) continue;                         // a point much higher up is not its own
     votes.set(id, (votes.get(id) || 0) + 1);
   }
   let best = -1, bestV = 0;
   for (const [id, v] of votes) if (v > bestV) { bestV = v; best = id; }
-  // almeno un terzo dei pixel validi deve stare sull'oggetto
+  // at least a third of the valid pixels must lie on the object
   return best >= 0 && bestV >= Math.max(2, hits / 3) ? { id: best, frac: bestV / Math.max(1, hits) } : null;
 }
 
@@ -204,7 +204,7 @@ export async function detectObjects({
   const { ort, session } = await getSession();
   if (isCancelled()) return null;
 
-  // scena di servizio con la mesh originale (stessa scala dei punti)
+  // helper scene with the original mesh (same scale as the points)
   const holder = new THREE.Group();
   holder.scale.setScalar(world.scale || 1);
   const parent = gltfRoot.parent;
@@ -226,12 +226,12 @@ export async function detectObjects({
   const prevClear = renderer.getClearColor(new THREE.Color());
   const prevAlpha = renderer.getClearAlpha();
 
-  // una vista per ciascuno degli oggetti più rilevanti tra quelli dentro la stanza
+  // one view for each of the most relevant objects inside the room
   const targets = world.anchorCtx.objCandidates
     .map(c => c.object)
     .sort((a, b) => b.relevance - a.relevance)
     .slice(0, maxViews);
-  const scores = new Map();   // id oggetto -> { classe: punteggio }
+  const scores = new Map();   // object id -> { class: score }
   const views = [];
   let nDet = 0;
 
@@ -244,13 +244,13 @@ export async function detectObjects({
       cam.lookAt(target);
       cam.updateMatrixWorld();
 
-      // 1. foto a colori
+      // 1. colour picture
       shotScene.overrideMaterial = null;
       shotScene.background.set(0x777777);
       renderer.setRenderTarget(colorRT);
       renderer.render(shotScene, cam);
       renderer.readRenderTargetPixels(colorRT, 0, 0, INPUT, INPUT, rgba);
-      // 2. foto delle posizioni 3D (alfa 0 = vuoto)
+      // 2. picture of the 3D positions (alpha 0 = empty)
       shotScene.overrideMaterial = posMat;
       shotScene.background = null;
       renderer.setClearColor(0x000000, 0);
@@ -261,7 +261,7 @@ export async function detectObjects({
       shotScene.background = new THREE.Color(0x777777);
       renderer.setClearColor(prevClear, prevAlpha);
 
-      // RGBA capovolto -> tensore [1, 3, 640, 640] con valori 0..1
+      // flipped RGBA -> tensor [1, 3, 640, 640] with values 0..1
       const plane = INPUT * INPUT;
       for (let y = 0; y < INPUT; y++) {
         const src = (INPUT - 1 - y) * INPUT * 4, dst = y * INPUT;
@@ -286,7 +286,7 @@ export async function detectObjects({
         scores.set(hit.id, s);
       }
       if (keepViews) views.push({ target: targets[v].id, image: rgbaToCanvas(rgba), boxes });
-      await new Promise(r => setTimeout(r, 0));   // lascia respirare l'interfaccia
+      await new Promise(r => setTimeout(r, 0));   // let the interface breathe
     }
   } finally {
     renderer.setRenderTarget(prevRT);
@@ -297,7 +297,7 @@ export async function detectObjects({
     if (parent) parent.add(gltfRoot);
   }
 
-  // 4. etichetta più votata per ogni oggetto; gli oggetti riconosciuti diventano più rilevanti
+  // 4. label with the most votes for each object; recognised objects become more relevant
   let labeled = 0;
   for (const o of objects) {
     o.baseRelevance ??= o.relevance;
@@ -317,7 +317,7 @@ export async function detectObjects({
   return { labeled, views: targets.length, detections: nDet, ms: Math.round(performance.now() - t0), shots: views };
 }
 
-// solo per il debug: immagine di una vista con i riquadri trovati
+// debug only: picture of a view with the boxes found
 function rgbaToCanvas(rgba) {
   const cv = document.createElement('canvas');
   cv.width = INPUT; cv.height = INPUT;

@@ -2,15 +2,17 @@
 
 Inputs (sent by the web client):
   - the visitor's text (memory / musical directions): the strongest input;
-  - views of the 3D space rendered as dots (one overview + one per anchor);
+  - one overview of the 3D space rendered as dots, from the starting point;
   - colour/space features measured by src/analyze.js (and YOLO object titles).
 
 Qwen2.5-VL (via mlx-vlm, as in stable-audio-3/optimized/mlx/image_to_music.py)
-reads the images and the text in two steps:
-  1. one musical identity for the whole place (genre, single mood, key, BPM);
-  2. one distinct layer per anchor that fits that identity without repeating
-     the exact same instruments or conflicting with the emotional direction.
-The answers are JSON, validated here, and the final prompts are assembled by
+answers a single request that holds the text, the features and the overview:
+  - one musical identity for the whole place (genre, single mood, key, BPM);
+  - one distinct layer per anchor (1-6) that fits that identity without
+    repeating the exact same instruments or conflicting with the emotion.
+When the memory expresses a feeling, Qwen does not get the image: the place
+only enters through its measured features, so the words come first.
+The answer is JSON, validated here, and the final prompts are assembled by
 code, so every anchor shares the same genre, mood, key and tempo and no prompt
 mixes opposite moods (e.g. "happy" and "sad").
 
@@ -1049,7 +1051,7 @@ class Composer:
         warnings = []
         signal = detect_memory_signal(memory)
         try:
-            # Single combined VLM call for identity + all 2-4 anchor layers (~3-4x faster
+            # Single combined VLM call for identity + all the anchor layers, 1-6 (~3-4x faster
             # than 5 sequential calls, and lets the model diversify all zones together).
             step("Composing the place and its zones...")
             use_global_img = not (memory and (signal["valence"] or signal["arousal"]))

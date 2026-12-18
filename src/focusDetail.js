@@ -1,17 +1,17 @@
 // =====================================================================
-//  DETTAGLIO PER LA MESSA A FUOCO
-//  Quando una zona va a fuoco, si prendono di nuovo i punti dalla mesh originale,
-//  ma solo dentro quella zona e molto più fitti (pochi millimetri l'uno dall'altro).
-//  Così l'oggetto guardato mostra davvero la texture, invece di pallini più grossi.
+//  DETAIL FOR THE FOCUS
+//  When a zone comes into focus, points are taken again from the original mesh,
+//  but only inside that zone and much denser (a few millimetres apart).
+//  So the object you look at really shows its texture, instead of bigger dots.
 // =====================================================================
 
 import * as THREE from 'three';
 
 export const DETAIL = {
-  SPACING: 0.006,        // distanza voluta tra i punti fitti (m)
-  MAX_POINTS: 300000,    // tetto per una singola zona
-  MAX_TEXTURES: 2,       // texture decodificate tenute in memoria (le altre si rileggono se servono)
-  CHUNK: 40000,          // triangoli esaminati prima di lasciare respirare la pagina
+  SPACING: 0.006,        // wanted distance between the dense points (m)
+  MAX_POINTS: 300000,    // cap for a single zone
+  MAX_TEXTURES: 2,       // decoded textures kept in memory (the others are read again when needed)
+  CHUNK: 40000,          // triangles examined before letting the page breathe
 };
 
 const nextFrame = () => new Promise(r => setTimeout(r, 0));
@@ -29,7 +29,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
     meshes.push({ mesh: o, box });
   });
 
-  // texture decodificate, le più recenti in fondo
+  // decoded textures, the most recent at the end
   const texCache = new Map();
   function readTexture(tex) {
     if (!tex || !tex.image) return null;
@@ -46,7 +46,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
     const ctx = cv.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0);
     const t = { data: ctx.getImageData(0, 0, w, h).data, w, h };
-    cv.width = cv.height = 0;                 // libera subito la memoria della tela
+    cv.width = cv.height = 0;                 // free the canvas memory right away
     texCache.set(tex.uuid, t);
     return t;
   }
@@ -57,7 +57,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
   const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3();
   const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), cr = new THREE.Vector3();
 
-  // region: { c:[x,y,z], h:[hx,hy,hz], r, soft }  (riquadro arrotondato, come nello shader)
+  // region: { c:[x,y,z], h:[hx,hy,hz], r, soft }  (rounded box, as in the shader)
   async function sample(region, isCancelled) {
     const pad = region.r + region.soft;
     const zone = new THREE.Box3(
@@ -71,7 +71,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
       return Math.hypot(dx, dy, dz) - region.r < region.soft;
     };
 
-    // 1. i triangoli che toccano la zona (in coordinate del mondo, già in scala)
+    // 1. the triangles that touch the zone (in world coordinates, already scaled)
     const picked = [];       // { m, a, b, c, area }
     let totalArea = 0, seen = 0;
     for (const entry of meshes) {
@@ -98,7 +98,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
     }
     if (!picked.length || totalArea <= 0) return null;
 
-    // texture che servono a questa zona: si leggono una volta sola, prima di campionare
+    // textures this zone needs: read only once, before sampling
     const texFor = new Map();
     for (const t of picked) {
       const mesh = t.entry.mesh;
@@ -109,7 +109,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
     await nextFrame();
     if (isCancelled()) return null;
 
-    // 2. quanti punti: la superficie toccata, alla distanza voluta (con un tetto)
+    // 2. how many points: the surface touched, at the wanted spacing (with a cap)
     const want = Math.min(DETAIL.MAX_POINTS, Math.ceil(totalArea / (DETAIL.SPACING * DETAIL.SPACING)));
     const pos = new Float32Array(want * 3), col = new Float32Array(want * 3), nor = new Float32Array(want * 3);
     const cum = new Float64Array(picked.length);
@@ -121,7 +121,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
     const tmpC = new THREE.Color();
     let k = 0;
     for (let s = 0; s < want; s++) {
-      // triangolo scelto in proporzione all'area
+      // triangle chosen in proportion to its area
       const r = Math.random() * acc;
       let lo = 0, hi = picked.length - 1;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < r) lo = mid + 1; else hi = mid; }
@@ -139,7 +139,7 @@ export function createDetailSampler(root, { scale = 1, skip = null } = {}) {
       nrm.crossVectors(e1.subVectors(vb, va), e2.subVectors(vc, va)).normalize();
       nor[k * 3] = nrm.x; nor[k * 3 + 1] = nrm.y; nor[k * 3 + 2] = nrm.z;
 
-      // colore: texture, poi colori dei vertici, poi colore del materiale (come in meshToPoints)
+      // colour: texture, then vertex colours, then material colour (as in meshToPoints)
       const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
       const tex = texFor.get(mesh);
       if (tex) {

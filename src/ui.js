@@ -1,14 +1,14 @@
 // =====================================================================
-//  INTERFACCIA OVERLAY (selezione modello .glb, ricordo, stato audio)
+//  OVERLAY INTERFACE (.glb model choice, memory, audio status)
 // =====================================================================
 
-// Tutti i .glb in public/: Vite li elenca da solo (e aggiorna l'elenco se ne aggiungi o togli uno)
+// Every .glb in public/: Vite lists them by itself (and updates the list if you add or remove one)
 const MODEL_FILES = Object.keys(import.meta.glob('/public/*.glb', { query: '?url', import: 'default' }))
   .map(path => path.split('/').pop());
 
 const DEFAULT_MODEL = 'render_gtahouse.glb';
 
-// Nomi più leggibili per i modelli che conosciamo; gli altri prendono il nome dal file
+// Friendlier names for the models we know; the others take the file name
 const MODEL_LABELS = {
   'render_gtahouse.glb': 'GTA house',
   'render_museo.glb': 'Museum',
@@ -21,7 +21,7 @@ function labelFromFile(file) {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-// Il modello predefinito per primo, poi gli altri in ordine alfabetico
+// The default model first, then the others in alphabetical order
 export const PRESET_MODELS = [...MODEL_FILES]
   .sort((a, b) => (b === DEFAULT_MODEL) - (a === DEFAULT_MODEL) || a.localeCompare(b))
   .map(file => ({ id: file, label: `${labelFromFile(file)} (${file})` }));
@@ -53,10 +53,10 @@ export function initUI({
   const codeBtn = document.getElementById('code-btn');
 
   let activeObjectUrl = null;
-  let busy = false;                 // sta caricando: il pulsante non si può premere
+  let busy = false;                 // loading: the button cannot be pressed
   let dirty = false;
 
-  // Popola i preset disponibili in public/
+  // Fill in the presets available in public/
   modelSelect.innerHTML = '';
   for (const m of PRESET_MODELS) {
     const opt = document.createElement('option');
@@ -79,7 +79,7 @@ export function initUI({
     }
   }
 
-  // I click dentro il pannello di configurazione non devono attivare il PointerLock
+  // Clicks inside the setup panel must not start the PointerLock
   panel.addEventListener('click', e => e.stopPropagation());
 
   modelSelect.addEventListener('change', () => {
@@ -87,7 +87,7 @@ export function initUI({
     revokeActiveObjectUrl();
     fileInput.value = '';
     fileNameLabel.textContent = '';
-    onSelectModel({ url: '/' + file, name: file, isBlob: false });   // il modello non si scarica ora, ma quando si preme il pulsante
+    onSelectModel({ url: '/' + file, name: file, isBlob: false });   // the model is not downloaded now, but when the button is pressed
   });
 
   fileInput.addEventListener('change', () => {
@@ -111,8 +111,8 @@ export function initUI({
   codeInput?.addEventListener('keydown', e => { if (e.key === 'Enter') submitCode(e); });
   codeRow?.addEventListener('click', e => e.stopPropagation());
 
-  // Si entra solo col pulsante: un clic sullo sfondo del menu non fa più niente
-  // (prima faceva partire subito lo spazio e la musica per sbaglio).
+  // You enter only with the button: a click on the menu background does nothing any more
+  // (it used to start the space and the music by mistake).
   enterBtn.addEventListener('click', e => {
     e.stopPropagation();
     if (busy) return;
@@ -168,8 +168,8 @@ export function initUI({
         serverEl.className = 'ok';
       }
     },
-    setGenerating() { /* il testo di stato (setMusicState) basta: non c'è più un pulsante "Genera musica" */ },
-    // Fasi del pulsante: idle ("Load the place") → loading → ready ("Enter the place")
+    setGenerating() { /* the status text (setMusicState) is enough: there is no "Generate music" button any more */ },
+    // Button phases: idle ("Load the place") → loading → ready ("Enter the place")
     setIdle(message) {
       busy = false;
       enterBtn.disabled = false;

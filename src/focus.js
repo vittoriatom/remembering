@@ -1,27 +1,27 @@
 // =====================================================================
-//  MESSA A FUOCO
-//  Se ti fermi a guardare un oggetto (o un punto dello spazio) abbastanza da vicino,
-//  i suoi pallini diventano più fitti e prendono i colori veri, mentre il resto
-//  si attenua un po'. Quando guardi altrove o ti allontani, l'effetto si spegne.
+//  FOCUS
+//  If you stop and look at an object (or a point in space) from close enough,
+//  its dots get denser and take their real colours, while the rest
+//  dims a little. When you look elsewhere or step away, the effect fades.
 //
-//  Cosa si guarda: si segue il centro dello schermo dentro una griglia 3D di "celle
-//  occupate" (costruita una volta dalla nuvola di punti). Se il punto colpito sta su
-//  un oggetto trovato dall'analisi (mobili, ecc.) si mette a fuoco tutto l'oggetto;
-//  altrimenti una zona rotonda attorno al punto guardato.
+//  What you look at: the centre of the screen is followed through a 3D grid of "occupied
+//  cells" (built once from the point cloud). If the point hit lies on
+//  an object found by the analysis (furniture, etc.) the whole object comes into focus;
+//  otherwise a round zone around the point you look at.
 // =====================================================================
 
 export const FOCUS = {
-  MAX_DIST: 2.6,       // oltre questa distanza (m) niente messa a fuoco
-  FULL_DIST: 1.8,      // più vicino di così l'effetto è pieno; tra FULL e MAX sfuma
-  DWELL: 0.6,          // secondi che devi restare sullo stesso oggetto prima che parta
-  FADE_IN: 0.9,        // secondi per arrivare a fuoco pieno
-  FADE_OUT: 0.45,      // secondi per tornare normale quando guardi altrove
-  SPOT_RADIUS: 0.6,    // raggio (m) della zona a fuoco quando non stai guardando un oggetto
-  SPOT_STICK: 0.45,    // finché il punto guardato resta entro questa distanza, è "lo stesso punto"
-  SOFT: 0.25,          // larghezza (m) del bordo sfumato della zona a fuoco
-  OBJ_MAX_AREA: 6,     // oggetti con un'impronta più grande (m²) vengono trattati come zona
-  BOOST: 1.7,          // i pallini a fuoco diventano più grandi di questo fattore (superficie quasi piena)
-  DIM: 0.3,            // quanto si attenua il resto della scena (0 = per niente)
+  MAX_DIST: 2.6,       // beyond this distance (m) no focus
+  FULL_DIST: 1.8,      // closer than this the effect is full; between FULL and MAX it fades
+  DWELL: 0.6,          // seconds you must stay on the same object before it starts
+  FADE_IN: 0.9,        // seconds to reach full focus
+  FADE_OUT: 0.45,      // seconds to go back to normal when you look elsewhere
+  SPOT_RADIUS: 0.6,    // radius (m) of the focus zone when you are not looking at an object
+  SPOT_STICK: 0.45,    // as long as the point you look at stays within this distance, it is "the same point"
+  SOFT: 0.25,          // width (m) of the soft edge of the focus zone
+  OBJ_MAX_AREA: 6,     // objects with a larger footprint (m²) are treated as a zone
+  BOOST: 1.7,          // the dots in focus grow by this factor (an almost solid surface)
+  DIM: 0.3,            // how much the rest of the scene dims (0 = not at all)
 };
 
 const VOXEL_MAX_CELLS = 20e6;
@@ -30,7 +30,7 @@ export function createFocus(world, cloud) {
   const { pos, count } = cloud;
   const b = world.bounds;
 
-  // ---- griglia 3D: quante particelle cadono in ogni cella ----
+  // ---- 3D grid: how many particles fall in each cell ----
   let vs = 0.1;
   const dims = () => [
     Math.ceil((b.maxX - b.minX) / vs) + 1,
@@ -47,12 +47,12 @@ export function createFocus(world, cloud) {
     const k = (iz * vy + iy) * vx + ix;
     if (vox[k] < 255) vox[k]++;
   }
-  // soglia per dire "qui c'è una superficie": metà del riempimento tipico di una cella
+  // threshold for "there is a surface here": half the typical filling of a cell
   let filled = 0, sum = 0;
   for (let k = 0; k < vox.length; k++) if (vox[k]) { filled++; sum += vox[k]; }
   const hitMin = Math.max(2, Math.round((filled ? sum / filled : 4) * 0.25));
 
-  // ---- riquadro 3D di ogni oggetto, dalle celle della mappa ----
+  // ---- 3D box of each object, from the map cells ----
   const g = world.grid;
   const objects = world.objects || [];
   const boxes = objects.map(() => ({ minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity }));
@@ -74,13 +74,13 @@ export function createFocus(world, cloud) {
     const id = g.objLabel[iz * g.nx + ix];
     if (id < 0 || !objects[id] || !isFinite(boxes[id].minX)) return -1;
     const o = objects[id];
-    if (y > o.top + 0.15) return -1;                       // stai guardando sopra l'oggetto
+    if (y > o.top + 0.15) return -1;                       // you are looking above the object
     const bx = boxes[id];
     if ((bx.maxX - bx.minX) * (bx.maxZ - bx.minZ) > FOCUS.OBJ_MAX_AREA) return -1;
     return id;
   }
 
-  // ---- cosa c'è al centro dello schermo ----
+  // ---- what is at the centre of the screen ----
   function raycast(o, d, maxT) {
     const step = vs * 0.5;
     for (let t = 0.25; t <= maxT; t += step) {
@@ -99,7 +99,7 @@ export function createFocus(world, cloud) {
     if (id >= 0) {
       const bx = boxes[id], o = objects[id];
       const y0 = world.floorY, y1 = Math.max(o.top, y0 + 0.2);
-      // distanza dalla superficie del riquadro: per un oggetto grande conta quanto sei vicino a lui, non al centro
+      // distance from the surface of the box: for a large object what counts is how close you are to it, not to its centre
       return {
         key: 'obj' + id, objectId: id, label: o.labelIt || null, dist: hit.t, hit,
         c: [(bx.minX + bx.maxX) / 2, (y0 + y1) / 2, (bx.minZ + bx.maxZ) / 2],
@@ -113,18 +113,18 @@ export function createFocus(world, cloud) {
   const same = (a, c) => !!a && !!c && a.key === c.key
     && (a.key !== 'spot' || Math.hypot(a.c[0] - c.hit.x, a.c[1] - c.hit.y, a.c[2] - c.hit.z) < FOCUS.SPOT_STICK);
 
-  // ---- stato: cosa è a fuoco e quanto ----
-  let current = null;      // la zona a fuoco (o in attesa)
+  // ---- state: what is in focus and how much ----
+  let current = null;      // the zone in focus (or waiting)
   let dwell = 0;
-  let amt = 0;             // 0..1, quanto è a fuoco la zona attuale (prima della distanza)
-  let distF = 0;           // 0..1, effetto della distanza
+  let amt = 0;             // 0..1, how much the current zone is in focus (before distance)
+  let distF = 0;           // 0..1, effect of the distance
 
   function update(dt, camPos, camDir, enabled = true) {
     const cand = enabled ? pick(camPos, camDir) : null;
     const inRange = cand && cand.dist <= FOCUS.MAX_DIST;
     if (current && inRange && same(current, cand)) {
       dwell += dt;
-      if (current.key === 'spot') {               // la zona segue piano lo sguardo
+      if (current.key === 'spot') {               // the zone slowly follows the gaze
         const k = Math.min(1, dt * 3);
         for (let i = 0; i < 3; i++) current.c[i] += (cand.c[i] - current.c[i]) * k;
       }

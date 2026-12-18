@@ -1,48 +1,48 @@
-# Remembering — Specifiche Prototipo (Consegna 1 settimana)
+# Remembering — Prototype Specification (1-week delivery)
 
-## 1. Obiettivo del prototipo
+## 1. Goal of the prototype
 
-Realizzare un **vertical slice funzionante al 100% nel browser** che permetta all'utente di:
+Build a **vertical slice that works 100% in the browser** and lets the user:
 
-1. Caricare un modello 3D `.glb` arbitrario (o selezionare uno dei modelli già presenti in `public/`).
-2. Inserire un **ricordo testuale globale** dello spazio e posizionare **2–4 punti-ricordo (ancore)** cliccando nello spazio 3D, ciascuno con un breve testo/emozione.
-3. Esplorare lo spazio in prima persona (point cloud + `PointerLockControls`) accompagnati da una **musica generativa in tempo reale (Tone.js)** che:
-   * riflette il mood del testo e le caratteristiche geometriche/cromatiche del `.glb`;
-   * transita in modo fluido e armonicamente consonante avvicinandosi/guardando le diverse ancore.
-
----
-
-## 2. Stack tecnologico e vincoli
-
-* **Stack attuale**: Vite, Vanilla JS, Three.js (`GLTFLoader`, `MeshSurfaceSampler`, `PointerLockControls`), Tone.js.
-* **100% Web-Native**: nessun backend obbligatorio, nessun ponte SuperCollider/OSC in questa fase.
-* **Budget zero**: usare il tier gratuito di un LLM (es. Gemini Flash via API key configurabile da `.env` o UI) **con fallback locale deterministico obbligatorio** se la chiave manca o l'API fallisce.
-* **Preservare ciò che funziona**: non rompere lo shader a pallini (`dotMaterial`), i controlli WASD/mouse e il sistema di debug esistente.
+1. Load any 3D `.glb` model (or pick one of the models already in `public/`).
+2. Enter a **global text memory** of the space and place **2–4 memory points (anchors)** by clicking in the 3D space, each with a short text/emotion.
+3. Explore the space in first person (point cloud + `PointerLockControls`) with **real-time generative music (Tone.js)** that:
+   * reflects the mood of the text and the geometric/colour features of the `.glb`;
+   * moves smoothly and harmonically consonant as you approach or look at the different anchors.
 
 ---
 
-## 3. Requisiti funzionali (Scope congelato)
+## 2. Tech stack and constraints
 
-### A. Caricamento `.glb` e calibrazione automatica
+* **Current stack**: Vite, Vanilla JS, Three.js (`GLTFLoader`, `MeshSurfaceSampler`, `PointerLockControls`), Tone.js.
+* **100% web-native**: no required backend, no SuperCollider/OSC bridge at this stage.
+* **Zero budget**: use the free tier of an LLM (e.g. Gemini Flash via an API key set in `.env` or in the UI) **with a mandatory deterministic local fallback** if the key is missing or the API fails.
+* **Keep what works**: do not break the dot shader (`dotMaterial`), the WASD/mouse controls or the existing debug system.
 
-* Aggiungere un'interfaccia minimale (overlay iniziale o pannello richiudibile) per:
-  * caricare un file `.glb` locale (`<input type="file" accept=".glb">` tramite `URL.createObjectURL` o `GLTFLoader.parse`);
-  * scegliere in alternativa uno dei modelli in `public/`.
-* Rimuovere la dipendenza da costanti hardcoded (`BOUNDS`, `FLOOR_Y`, `START_AT`) quando si carica un `.glb` generico:
-  * ricavare `BOUNDS` e centro dal `THREE.Box3` della scena;
-  * stimare `FLOOR_Y` dai vertici/punti con normale verso l'alto (`normal.y > 0.85`) nella fascia inferiore;
-  * posizionare la camera a `FLOOR_Y + 1.6` in un punto sicuro.
-* Rendere il numero di punti campionati sostenibile su modelli arbitrari (es. `800_000`–`1_200_000` punti o selettore qualità).
+---
 
-### B. Estrazione feature dal `.glb` (integrando `src/analyze.js`)
+## 3. Functional requirements (frozen scope)
 
-Usare geometria e colori già campionati per modulare parametri audio continui:
+### A. `.glb` loading and automatic calibration
 
-* **Volume / dimensioni dello spazio** $\rightarrow$ `reverb` (`decay` e send wet/dry).
-* **Luminosità e temperatura colore locale** $\rightarrow$ cutoff del filtro passa-basso e calore timbrico.
-* **Densità di dettagli (varianza delle normali)** $\rightarrow$ modulazione della `density` delle note.
+* Add a minimal interface (start overlay or collapsible panel) to:
+  * load a local `.glb` file (`<input type="file" accept=".glb">` via `URL.createObjectURL` or `GLTFLoader.parse`);
+  * or pick one of the models in `public/`.
+* Remove the dependency on hard-coded constants (`BOUNDS`, `FLOOR_Y`, `START_AT`) when loading a generic `.glb`:
+  * derive `BOUNDS` and the centre from the scene's `THREE.Box3`;
+  * estimate `FLOOR_Y` from the vertices/points with an upward normal (`normal.y > 0.85`) in the lower band;
+  * place the camera at `FLOOR_Y + 1.6` at a safe spot.
+* Keep the number of sampled points sustainable on arbitrary models (e.g. `800_000`–`1_200_000` points, or a quality selector).
 
-Tradurre il testo del ricordo (+ feature estratte dal `.glb`) in un JSON strutturato. **Regola armonica fondamentale**: tutte le ancore dello stesso spazio condividono la **stessa tonica** (es. `D`) variando modo/scala, registro, timbro e densità, così le sovrapposizioni non stonano mai.
+### B. Feature extraction from the `.glb` (building on `src/analyze.js`)
+
+Use the already sampled geometry and colours to drive continuous audio parameters:
+
+* **Volume / size of the space** $\rightarrow$ `reverb` (`decay` and wet/dry send).
+* **Local brightness and colour temperature** $\rightarrow$ low-pass filter cutoff and timbral warmth.
+* **Density of detail (variance of the normals)** $\rightarrow$ modulation of the note `density`.
+
+Turn the memory text (+ the features extracted from the `.glb`) into structured JSON. **Core harmonic rule**: all the anchors of the same space share the **same root note** (e.g. `D`) and vary mode/scale, register, timbre and density, so overlaps are never out of tune.
 
 ```json
 {
@@ -64,8 +64,8 @@ Tradurre il testo del ricordo (+ feature estratte dal `.glb`) in un JSON struttu
   "anchors": [
     {
       "id": "a1",
-      "title": "Finestra sul cortile",
-      "text": "Luce calda del pomeriggio...",
+      "title": "Window on the courtyard",
+      "text": "Warm afternoon light...",
       "pos": [1.2, 1.6, -3.4],
       "radius": 6.0,
       "bpm": 68,
@@ -88,28 +88,28 @@ Tradurre il testo del ricordo (+ feature estratte dal `.glb`) in un JSON struttu
 }
 ```
 
-* **Fallback locale**: se l'LLM non è disponibile, mappare parole chiave/emozioni del testo (es. calma, nostalgia, tensione, gioia) su 4–5 preset ben calibrati compatibili con lo stesso schema JSON.
+* **Local fallback**: if the LLM is not available, map keywords/emotions in the text (e.g. calm, nostalgia, tension, joy) to 4–5 well-tuned presets compatible with the same JSON schema.
 
-### D. Upgrade del motore audio (Tone.js)
+### D. Audio engine upgrade (Tone.js)
 
-* **Spazializzazione 3D reale**: usare `Tone.Panner3D` (`panningModel: 'HRTF'`) per ogni ancora e aggiornare `Tone.getListener()` in `animate()` con posizione e orientamento della camera.
-* **Transizioni fluide**: mantenere lo smoothing esponenziale (filtro passa-basso IIR del primo ordine) sui pesi `w` di distanza + direzione dello sguardo (`facing`), con rampa morbida sui guadagni e sui filtri.
-* **Gestione memoria (Cleanup)**: implementare una funzione `disposeAudio()` che ferma e chiama `.dispose()` su tutti i `Tone.Loop`, synth, filtri, panner e `Gain` prima di caricare un nuovo modello o rigenerare la musica.
-
----
-
-## 4. Esplicitamente FUORI SCOPE per questa settimana (rimandato a fine gennaio)
-
-* Segmentazione automatica multi-stanza su `.glb` complessi.
-* Estrazione accordi/feature da brani MP3 e generazione via Markov Chains o RNN.
-* Migrazione DSP verso Python + SuperCollider via OSC.
-* Occlusione acustica attraverso i muri.
+* **Real 3D spatialisation**: use `Tone.Panner3D` (`panningModel: 'HRTF'`) for each anchor and update `Tone.getListener()` in `animate()` with the camera's position and orientation.
+* **Smooth transitions**: keep the exponential smoothing (first-order IIR low-pass filter) on the `w` weights from distance + gaze direction (`facing`), with soft ramps on gains and filters.
+* **Memory management (cleanup)**: implement a `disposeAudio()` function that stops and calls `.dispose()` on every `Tone.Loop`, synth, filter, panner and `Gain` before loading a new model or regenerating the music.
 
 ---
 
-## 5. Istruzioni operative per Antigravity
+## 4. Explicitly OUT OF SCOPE for this week (postponed to the end of January)
 
-1. **Prima di modificare qualsiasi file**, leggi `package.json`, `index.html`, `src/main.js` e `src/analyze.js` per capire cosa è già stato implementato.
-2. Proponi un **piano di implementazione a step** allineato a quanto già presente in `analyze.js` e `main.js`.
-3. Mantieni il codice modulare (es. separando `audioEngine.js`, `profileGenerator.js`, `ui.js` se utile) senza introdurre dipendenze npm pesanti o non necessarie.
-4. Verifica che l'app si avvii pulita con `npm run dev` senza errori in console, sia con API key configurata sia in modalità fallback locale.
+* Automatic multi-room segmentation of complex `.glb` files.
+* Extracting chords/features from MP3 tracks and generating with Markov chains or RNNs.
+* Moving the DSP to Python + SuperCollider via OSC.
+* Acoustic occlusion through walls.
+
+---
+
+## 5. Working instructions for Antigravity
+
+1. **Before changing any file**, read `package.json`, `index.html`, `src/main.js` and `src/analyze.js` to understand what is already implemented.
+2. Propose a **step-by-step implementation plan** aligned with what is already in `analyze.js` and `main.js`.
+3. Keep the code modular (e.g. splitting `audioEngine.js`, `profileGenerator.js`, `ui.js` if useful) without adding heavy or unnecessary npm dependencies.
+4. Check that the app starts cleanly with `npm run dev` without console errors, both with an API key set and in local fallback mode.
