@@ -105,7 +105,7 @@ class SessionManager:
             # A listener who regenerates the music gives back its own slot first.
             old = self.sessions.get(replaces or "")
             if old is not None:
-                self._stop(old, "Sostituita dalla nuova musica")
+                self._stop(old, "Replaced by new music")
             if self.when_full == "refuse" and self._live_count() >= self.max_sessions:
                 raise ServerFull(self.max_sessions)
         sid = uuid.uuid4().hex[:12]
@@ -229,7 +229,7 @@ class SessionManager:
         for s in list(self.sessions.values()):
             idle = now - s.last_seen
             if s.status not in ("stopped", "error") and idle > self.idle_timeout:
-                self._stop(s, "Nessun client collegato")
+                self._stop(s, "No client connected")
                 print(f"[sessions] {s.id} stopped (idle)", flush=True)
             if s.status in ("stopped", "error") and idle > self.idle_timeout + 60:
                 shutil.rmtree(s.workdir, ignore_errors=True)
@@ -352,7 +352,7 @@ class SessionManager:
             ready = sum(1 for st in session.streams.values() if st.clips)
             total = len(session.streams)
             session.message = ("Listening" if ready == total
-                               else f"Prime clip pronte: {ready}/{total}")
+                               else f"First clips ready: {ready}/{total}")
         print(f"[sessions] {session.id} {stream.anchor_id} clip {index} ({seconds:.0f}s) in {took:.1f}s", flush=True)
 
 

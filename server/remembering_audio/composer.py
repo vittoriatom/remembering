@@ -1033,7 +1033,7 @@ class Composer:
                 on_progress(msg)
 
         if self._model is None:
-            step("Carico Qwen2.5-VL...")
+            step("Loading Qwen2.5-VL...")
             self._model, self._processor = load(self.model_id)
             self._config = load_config(self.model_id)
         model, processor, config = self._model, self._processor, self._config
