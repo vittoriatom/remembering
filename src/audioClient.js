@@ -18,7 +18,7 @@ const SERVER = (params.get('server') || import.meta.env?.VITE_AUDIO_SERVER_URL |
 const api = path => `${SERVER}${path}`;
 export const serverLabel = SERVER || location.origin;
 
-// Codice d'accesso (server avviato con --public o --access-code): arriva nel link
+// Codice d'accesso (server avviato con --access-code): arriva nel link
 // come ?code=..., oppure lo scrive il visitatore. Il browser lo ricorda e lo
 // toglie dalla barra degli indirizzi.
 const CODE_KEY = 'remembering.accessCode';

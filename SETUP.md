@@ -11,10 +11,10 @@ Si installa qualcosa solo sul server. I client non installano nulla: basta un br
 
 | | Server audio | Client |
 | --- | --- | --- |
-| Computer | Mac con Apple Silicon (M1 o successivi), macOS 14 o più recente | Qualsiasi computer, sulla stessa rete del server (o ovunque, con `--public`) |
+| Computer | Mac con Apple Silicon (M1 o successivi), macOS 14 o più recente | Qualsiasi computer, sulla stessa rete del server (o ovunque, con Tailscale Funnel) |
 | RAM | 8 GB minimo, 16 GB consigliati | — |
 | Disco | Circa 5 GB (modelli e ambiente Python) | — |
-| Software | Git, Node.js 22 (o 20.19+), uv **oppure** conda; cloudflared per l'accesso da internet | Chrome o Edge recente, cuffie |
+| Software | Git, Node.js 22 (o 20.19+), uv **oppure** conda; Tailscale per l'accesso da internet | Chrome o Edge recente, cuffie |
 | Rete | Internet al primo avvio, per scaricare i modelli; buon upload per l'accesso da internet | Stessa rete del server, oppure internet |
 
 MLX gira solo sulla GPU dei Mac Apple Silicon, quindi il server non funziona su Windows, Linux o Mac Intel. Quei computer possono comunque fare da client.
@@ -91,53 +91,42 @@ cd remembering
 
 Dopo un `git pull` che cambia la pagina web, ricostruiscila con `npm ci && npm run build`. Se cambia `server/requirements-lock.txt`, cancella `server/.venv` e riavvia `./server/run.sh`, che la ricrea.
 
-## Aprire il server a internet (Cloudflare Tunnel)
+## Aprire il server a internet (Tailscale Funnel)
 
-Per far entrare visitatori da fuori casa, senza toccare il router:
+Per far entrare visitatori da fuori casa, senza toccare il router, usiamo **Tailscale Funnel**: pubblica il server a un indirizzo `https://` fisso, che non cambia tra un avvio e l'altro.
 
-```bash
-brew install cloudflared    # una volta sola
-./server/run.sh --public    # oppure: npm run public
-```
+Una volta sola, sul Mac del server:
 
-Il server apre un tunnel Cloudflare e stampa un indirizzo pubblico con il codice d'accesso già dentro, per esempio:
+1. Installa Tailscale (`brew install --cask tailscale`, oppure dal Mac App Store) e accedi con l'account del gruppo.
+2. Nel pannello di Tailscale (login.tailscale.com) attiva **HTTPS Certificates** e permetti **Funnel** a questo Mac (Access controls → `funnel`). Il primo `tailscale funnel` ti porta lui al link giusto se manca qualcosa.
 
-```
-public  https://parole-a-caso.trycloudflare.com/?code=6bea59
-```
-
-Manda quel link ai visitatori. Chi apre il link senza `?code=` vede un campo dove scrivere il codice; il browser poi lo ricorda.
-
-Cose da sapere:
-
-- **L'indirizzo cambia a ogni avvio**, e anche il codice. Per un codice fisso: `./server/run.sh --public --access-code un-codice-tuo`.
-- **Senza codice non si genera musica.** La pagina si apre per tutti, ma per far lavorare il Mac serve il codice. Per toglierlo (sconsigliato): `--access-code off`.
-- **Al massimo 4 visitatori insieme.** Il quinto riceve "il server è pieno, riprova tra qualche minuto". Si cambia con `--max-sessions 3`. Con `--when-full replace` il nuovo visitatore prende invece il posto di quello fermo da più tempo.
-- **Il Mac deve restare acceso e sveglio**, con il terminale del server aperto. `caffeinate -i ./server/run.sh --public` impedisce lo stop automatico finché il server è acceso.
-- **Traffico:** ogni visitatore scarica circa 60 MB di pagina al primo accesso, poi circa 0,5 Mbit/s di musica con tre ancore. Serve una connessione con un buon upload.
-- Il codice d'accesso vale anche in rete locale: con `--access-code` anche gli indirizzi `192.168.…` lo chiedono.
-
-### Indirizzo fisso (facoltativo)
-
-L'indirizzo `trycloudflare.com` è pensato per prove e cambia ogni volta. Per un indirizzo stabile serve un account Cloudflare gratuito e un dominio gestito da Cloudflare. Una volta sola:
-
-```bash
-cloudflared tunnel login
-cloudflared tunnel create remembering
-cloudflared tunnel route dns remembering remembering.tuodominio.it
-```
-
-Poi, a ogni avvio, in due terminali:
+A ogni avvio, in due terminali:
 
 ```bash
 ./server/run.sh --access-code un-codice-tuo
 ```
 
 ```bash
-cloudflared tunnel run --url http://localhost:8787 remembering
+tailscale funnel 8787
 ```
 
-Il link da condividere sarà `https://remembering.tuodominio.it/?code=un-codice-tuo`.
+Il link da condividere è l'indirizzo che stampa Funnel, con il codice in fondo:
+
+```
+https://nome-del-mac.nome-tailnet.ts.net/?code=un-codice-tuo
+```
+
+Manda quel link ai visitatori. Chi apre il link senza `?code=` vede un campo dove scrivere il codice; il browser poi lo ricorda. Il link del gruppo e il suo codice non vanno scritti nel repository.
+
+Cose da sapere:
+
+- **L'indirizzo è fisso**: dipende dal nome del Mac e della tailnet. Il codice lo scegli tu con `--access-code`.
+- **Senza codice non si genera musica.** La pagina si apre per tutti, ma per far lavorare il Mac serve il codice. Senza `--access-code` chiunque abbia il link può generare musica: con Funnel aperto non farlo.
+- **Al massimo 4 visitatori insieme.** Il quinto riceve "il server è pieno, riprova tra qualche minuto". Si cambia con `--max-sessions 3`. Con `--when-full replace` il nuovo visitatore prende invece il posto di quello fermo da più tempo.
+- **Il Mac deve restare acceso e sveglio**, con il terminale del server aperto. `caffeinate -i ./server/run.sh --access-code un-codice-tuo` impedisce lo stop automatico finché il server è acceso.
+- `tailscale funnel --bg 8787` lascia Funnel acceso anche chiudendo il terminale; `tailscale funnel reset` lo spegne. `tailscale funnel status` mostra cosa è pubblicato.
+- **Traffico:** ogni visitatore scarica circa 60 MB di pagina al primo accesso, poi circa 0,5 Mbit/s di musica con tre ancore. Serve una connessione con un buon upload.
+- Il codice d'accesso vale anche in rete locale: con `--access-code` anche gli indirizzi `192.168.…` lo chiedono.
 
 ## Sviluppo della pagina web
 
@@ -160,9 +149,8 @@ AUDIO_SERVER=http://192.168.1.20:8787 npm run dev
 | `uv not found` | `brew install uv`, oppure usa conda (passo 3b). |
 | Il client non apre la pagina | Il client deve essere sulla stessa rete del server. Al primo avvio macOS può chiedere se permettere a Python di accettare connessioni: rispondi Consenti. |
 | La pagina dice "Server audio non raggiungibile" | Il server è spento, oppure hai aperto la pagina da un indirizzo diverso da quello del server. Puoi indicare il server con `?server=http://192.168.1.20:8787` alla fine dell'indirizzo. |
-| "Serve il codice d'accesso" | Il server è avviato con `--public` o `--access-code`: usa il link con `?code=` che stampa il server, o scrivi il codice nel campo. |
-| `--public needs cloudflared` | `brew install cloudflared`. |
-| Nessun indirizzo `public` dopo l'avvio | Controlla la connessione a internet; riavvia il server per avere un nuovo tunnel. |
+| "Serve il codice d'accesso" | Il server è avviato con `--access-code`: usa il link con `?code=`, o scrivi il codice nel campo. |
+| Il link `.ts.net` non si apre | Controlla che il server sia acceso e che `tailscale funnel status` mostri la porta 8787. Il primo accesso dopo l'avvio di Funnel può richiedere un minuto (certificato HTTPS). |
 | La pagina si vede ma senza ultime modifiche | Rilancia `npm run build`. |
 | Download dei modelli lento o bloccato | Crea un token gratuito su Hugging Face e fai una volta `server/.venv/bin/hf auth login`. |
 | Errore di memoria su un Mac da 8 GB | Chiudi le altre app. Il server scarica già Stable Audio 3 mentre Qwen legge lo spazio (`--offload auto`). In casi estremi usa `./server/run.sh --no-vlm`. |

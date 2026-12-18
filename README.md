@@ -26,7 +26,7 @@ Step-by-step setup on a new computer (in Italian), with the list of dependency f
 - [uv](https://docs.astral.sh/uv/), or conda with `server/environment.yml`, or an existing Python 3.10+ environment
 - About 5 GB of disk for the model weights and the Python environment, downloaded from Hugging Face on first run
 - [Node.js](https://nodejs.org) 22 (or 20.19+, see `.nvmrc` and `package.json`), to build the web page
-- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), only for access from the internet (`--public`)
+- [Tailscale](https://tailscale.com), only for access from the internet (Tailscale Funnel, see [SETUP.md](SETUP.md))
 
 **Client** (each visitor)
 
@@ -45,7 +45,7 @@ npm run build          # builds the web page into dist/
 ./server/run.sh        # first run: creates server/.venv from requirements-lock.txt and downloads the models
 ```
 
-`npm run server` does the same as `./server/run.sh`, and `npm run public` starts it with `--public`.
+`npm run server` does the same as `./server/run.sh`. To open it to the internet with a fixed address, start it with `--access-code` and publish it with Tailscale Funnel (see [SETUP.md](SETUP.md)).
 
 The server prints its address, for example `http://192.168.1.20:8787`. Open that address in the browser of any computer on the same network, write a memory of the place if you like, and click **Load the place** and then **Enter the place**. The server needs about half a minute to read the place and compose the first clips; after that the music never stops.
 
@@ -61,8 +61,7 @@ Useful server options (`./server/run.sh --help` for all of them):
 | `--no-vlm` | Skip Qwen2.5-VL: prompts built by code from the memory and the measured features of the place |
 | `--offload auto` | Free Stable Audio 3 from memory while Qwen2.5-VL writes the prompts (`auto`: on Macs with 16 GB or less; also `always`, `never`). Without offload, both models are loaded at startup, so the first music comes sooner |
 | `--port 8787` | Port of the server |
-| `--public` | Also reachable from the internet via a Cloudflare Tunnel (needs `cloudflared`); prints a public link with a random access code |
-| `--access-code CODE` | Code needed to make music (`off` to disable); also on the local network |
+| `--access-code CODE` | Code needed to make music, for access from the internet; also asked on the local network |
 | `--max-sessions 4` | Listeners served at the same time; `--when-full replace` lets a new one take the place of the least recent |
 
 Already have a Python environment with MLX? Use it with `PYTHON=/path/to/python ./server/run.sh`.
@@ -157,7 +156,7 @@ remembering/
 | `GET /api/sessions/{id}/clips/{anchor}/{n}` | One clip |
 | `POST /api/sessions/{id}/stop` | Stop generating |
 
-With an access code (`--public` or `--access-code`), every call except `/api/health` needs it in the `X-Access-Code` header or as `?code=`; without it the server answers 401. When all listener slots are taken, `POST /api/sessions` answers 503.
+With an access code (`--access-code`), every call except `/api/health` needs it in the `X-Access-Code` header or as `?code=`; without it the server answers 401. When all listener slots are taken, `POST /api/sessions` answers 503.
 
 A session stops by itself when its page stops polling for 45 seconds.
 

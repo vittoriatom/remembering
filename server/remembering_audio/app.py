@@ -7,22 +7,17 @@
     POST /api/sessions/{id}/stop                  stop generating
 
 Run:  python -m remembering_audio.app --host 0.0.0.0 --port 8787
-      python -m remembering_audio.app --public      also reachable from the internet (Cloudflare Tunnel)
+      python -m remembering_audio.app --access-code CODE    to open it to the internet (Tailscale Funnel)
 
-With an access code (--access-code, always on with --public) every /api call except
-/api/health needs it, in the X-Access-Code header or as ?code=. The page itself is public.
+With an access code (--access-code) every /api call except /api/health needs it,
+in the X-Access-Code header or as ?code=. The page itself is public.
 """
 from __future__ import annotations
 
 import argparse
-import atexit
 import os
-import re
 import secrets
-import shutil
 import socket
-import subprocess
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -159,40 +154,6 @@ def _lan_addresses() -> list[str]:
     return sorted(a for a in addrs if not a.startswith("127."))
 
 
-TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
-
-
-def start_tunnel(port: int, code: str | None) -> None:
-    """Open a Cloudflare quick tunnel to this server and print its public address.
-
-    No account needed; the address is new at every start. cloudflared stops with the server.
-    """
-    exe = shutil.which("cloudflared") or next(
-        (p for p in ("/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared") if Path(p).exists()), None)
-    if exe is None:
-        raise SystemExit("--public needs cloudflared: install it with `brew install cloudflared`")
-    proc = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://localhost:{port}"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    atexit.register(proc.terminate)
-
-    def watch() -> None:
-        shown = False
-        for line in proc.stderr:
-            m = TUNNEL_URL_RE.search(line)
-            if m and not shown:
-                shown = True
-                link = m.group(0) + (f"/?code={code}" if code else "")
-                print(f"\n  public  {link}\n          (from anywhere; share this link. New address at every start)\n",
-                      flush=True)
-            elif "ERR" in line and not shown:
-                print(f"  tunnel  {line.strip()}", flush=True)
-        if not shown:
-            print("  tunnel  cloudflared stopped before giving an address (check the internet connection)",
-                  flush=True)
-
-    threading.Thread(target=watch, name="cloudflared", daemon=True).start()
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="Remembering audio server (Stable Audio 3 + Qwen2.5-VL, MLX)")
     ap.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = reachable from the local network")
@@ -213,10 +174,8 @@ def main() -> None:
     ap.add_argument("--max-sessions", type=int, default=4, help="listeners served at the same time")
     ap.add_argument("--when-full", choices=["refuse", "replace"], default="refuse",
                     help="new listener when full: refuse it, or replace the least recent one")
-    ap.add_argument("--public", action="store_true",
-                    help="also open a Cloudflare Tunnel: a public https address (needs cloudflared)")
     ap.add_argument("--access-code", default=os.environ.get("REMEMBERING_ACCESS_CODE"),
-                    help="code needed to make music (default with --public: a random one; 'off' to disable)")
+                    help="code needed to make music ('off' or empty: no code)")
     ap.add_argument("--static", default=str(ROOT / "dist"),
                     help="built web client to serve at / (npm run build); ignored if missing")
     args = ap.parse_args()
@@ -228,8 +187,6 @@ def main() -> None:
     code = args.access_code
     if code == "off":
         code = None
-    elif not code and args.public:
-        code = secrets.token_hex(3)    # 6 characters, easy to type
     first_steps = max(1, min(args.first_clip_steps, args.steps))
     manager = SessionManager(engine, composer, clip_seconds=args.clip_seconds,
                              first_clip_seconds=args.first_clip_seconds, first_clip_steps=first_steps,
@@ -254,11 +211,6 @@ def main() -> None:
     print(f"  local   http://localhost:{args.port}{'/?code=' + code if code else ''}")
     print(f"  access  {'code ' + code + ' (in the link, or typed in the page)' if code else 'open, no code'}"
           f" · max {args.max_sessions} listeners\n", flush=True)
-    if args.public:
-        if not (static_dir / "index.html").exists():
-            print("  warning: --public without a built page: run `npm run build` first\n", flush=True)
-        start_tunnel(args.port, code)
-
     import uvicorn
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
