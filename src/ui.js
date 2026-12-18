@@ -12,6 +12,7 @@ const DEFAULT_MODEL = 'render_gtahouse.glb';
 const MODEL_LABELS = {
   'render_gtahouse.glb': 'GTA house',
   'render_museo.glb': 'Museum',
+  'the_king_s_hall.glb': "The King's Hall",
 };
 
 function labelFromFile(file) {
