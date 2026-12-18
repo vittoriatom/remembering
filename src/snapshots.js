@@ -13,7 +13,7 @@ function makeCamera(aspect) {
   return cam;
 }
 
-function renderToCanvas(renderer, scene, target, cam, ctx2d, dx, dy) {
+function renderToCanvas(renderer, scene, target, cam, ctx2d) {
   const { width: w, height: h } = target;
   renderer.setRenderTarget(target);
   renderer.clear();
@@ -24,7 +24,7 @@ function renderToCanvas(renderer, scene, target, cam, ctx2d, dx, dy) {
   const img = ctx2d.createImageData(w, h);
   const row = w * 4;
   for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
-  ctx2d.putImageData(img, dx, dy);
+  ctx2d.putImageData(img, 0, 0);
 }
 
 /**
@@ -66,7 +66,7 @@ export function captureViews({ renderer, scene, material, world, eyeY, hide = []
     cam.rotation.set(-0.05, world.start.yaw, 0);
     cam.updateMatrixWorld(true);
     setDotScale(GLOBAL_H);
-    renderToCanvas(renderer, scene, globalRT, cam, g, 0, 0);
+    renderToCanvas(renderer, scene, globalRT, cam, g);
     out.global = cv.toDataURL('image/jpeg', 0.78);
   } finally {
     renderer.setRenderTarget(prevTarget);

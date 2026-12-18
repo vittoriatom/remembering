@@ -168,7 +168,6 @@ export function initUI({
         serverEl.className = 'ok';
       }
     },
-    setGenerating() { /* the status text (setMusicState) is enough: there is no "Generate music" button any more */ },
     // Button phases: idle ("Load the place") → loading → ready ("Enter the place")
     setIdle(message) {
       busy = false;

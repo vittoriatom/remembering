@@ -32,7 +32,7 @@ npm run build      # builds the web page into dist/
 ./server/run.sh    # first run: installs Python libraries and downloads the models (~4 GB)
 ```
 
-Open the address the server prints (e.g. `http://192.168.1.20:8787`) on any computer in the same network. Write a memory of the place if you like (any language, or leave it empty), click **Load the place**, then **Enter the place**. The first music arrives after about half a minute.
+Open the address the server prints (e.g. `http://192.168.1.20:8787`) on any computer in the same network. Write a memory of the place if you like (any language, or leave it empty), click **Load the place**, then **Enter the place**. The first music arrives after a few seconds (about 5–15 s depending on the Mac and model).
 
 To open the server to the internet, start it with `--access-code` and publish it with Tailscale Funnel: see [SETUP.md](SETUP.md#opening-the-server-to-the-internet-tailscale-funnel).
 

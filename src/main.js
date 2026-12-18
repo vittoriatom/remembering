@@ -867,7 +867,6 @@ function onMusicState(state, gen) {
   if (gen !== musicGeneration) return;
   if (state.streams) musicState = state;
   ui.setMusicState(state);
-  ui.setGenerating(state.status === 'queued' || state.status === 'composing');
   if (state.status === 'lost') { ui.markDirty(); refreshServerStatus(); }
   const streams = state.streams || [];
   const waiting = streams.length && streams.some(s => !s.clips?.length);
@@ -880,7 +879,6 @@ async function generateMusic() {
   if (!modelLoaded || !world) return;
   const gen = ++musicGeneration;
   const loadGen = loadGeneration;
-  ui.setGenerating(true);
   ui.clearDirty();
   setAudioHud('Reading the place...');
   try {
@@ -902,7 +900,6 @@ async function generateMusic() {
     if (gen !== musicGeneration) return;
     console.error('Audio server error:', err);
     ui.markDirty();
-    ui.setGenerating(false);
     const msg = err.status
       ? `Audio server error: ${err.message}`
       : `Audio server not reachable (${err.message || err})`;
