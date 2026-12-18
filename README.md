@@ -52,8 +52,6 @@ To open the server to the internet, start it with `--access-code` and publish it
 | M | Minimap on / off |
 | Esc | Back to the menu (the music pauses; entering again resumes it) |
 
-With `?dev=1` in the address: B (dots like air), G (focus), C (walls on/off), P (debug).
-
 ## Your own places
 
 Put any `.glb` model in `public/` and it appears in the menu; or load a local file with **Load .glb**. Textured meshes from 3D scans work best. `?model=file.glb` in the address opens a model directly.
