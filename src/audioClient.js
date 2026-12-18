@@ -132,11 +132,6 @@ function ensureContext() {
   return ctx;
 }
 
-export async function unlockAudio() {
-  ensureContext();
-  if (ctx.state !== 'running') await ctx.resume();
-}
-
 // Reverb of the place: larger and more open = longer tail (the clips already have their own).
 function setRoom(spaceFeatures) {
   if (!ctx || !spaceFeatures) return;
@@ -730,11 +725,6 @@ export function updateAudio({ dt, cameraPos, cameraForward, cameraUp }) {
     rampParam(ch.gain.gain, PRESENCE + (1 - PRESENCE) * w, 0.12);
     rampParam(ch.filter.frequency, FAR_CUTOFF * Math.pow(NEAR_CUTOFF / FAR_CUTOFF, w), 0.2);
   }
-}
-
-export function isAudioReady() {
-  for (const ch of channels.values()) if (ch.playing.length) return true;
-  return false;
 }
 
 export function getAnchorWeights() {

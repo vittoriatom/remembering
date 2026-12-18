@@ -80,7 +80,7 @@ The server prints its addresses, for example:
   local   http://localhost:8787
 ```
 
-On the clients, open the `open` address in Chrome or Edge, put on headphones and click **Load the place** and then **Enter the place**. The first music arrives after about half a minute.
+On the clients, open the `open` address in Chrome or Edge, put on headphones and click **Load the place** and then **Enter the place**. The first music arrives after a few seconds (about 5–15 s depending on the Mac and model).
 
 ## Later runs
 
